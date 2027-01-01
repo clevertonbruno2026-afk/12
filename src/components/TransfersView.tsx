@@ -15,7 +15,14 @@ interface TransfersViewProps {
   state: SaveState;
   onSelectPlayer: (player: Player) => void;
   onToggleShortlist: (playerId: string) => void;
-  onCompleteSigning: (playerId: string, fee: number, weeklySalary: number, years: number) => void;
+  onCompleteSigning: (
+    playerId: string,
+    fee: number,
+    weeklySalary: number,
+    years: number,
+    dealType?: 'compra' | 'emprestimo',
+    extras?: { buyOptionFee?: number; agentFee?: number }
+  ) => void;
   initialOfferPlayer?: Player | null;
   onClearInitialOffer?: () => void;
 }
@@ -55,10 +62,12 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
   const [offerSalary, setOfferSalary] = useState<number>(0);
   const [offerYears, setOfferYears] = useState<number>(4);
   const [dealType, setDealType] = useState<'compra' | 'emprestimo'>('compra');
+  const [includeBuyOption, setIncludeBuyOption] = useState<boolean>(true);
 
   const openNegotiation = (p: Player) => {
     setOfferPlayer(p);
     setDealType('compra');
+    setIncludeBuyOption(true);
     const isFree = p.clubId === 'free_agent';
     const feeStep = p.marketValue >= 10_000_000 ? 500_000 : p.marketValue >= 1_000_000 ? 100_000 : 25_000;
     setBidFee(isFree ? 0 : Math.round((p.marketValue * 1.05) / feeStep) * feeStep);
@@ -199,7 +208,22 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
       );
       return;
     }
-    onCompleteSigning(offerPlayer.id, offerPlayer.clubId === 'free_agent' ? 0 : bidFee, offerSalary, offerYears);
+    const isFree = offerPlayer.clubId === 'free_agent';
+    const agentFee = Math.round(
+      ((isFree ? offerSalary * 8 : bidFee * 0.06) + offerSalary * 2) / 500
+    ) * 500;
+    const buyOptionFee =
+      dealType === 'emprestimo' && includeBuyOption && !isFree
+        ? Math.round((offerPlayer.marketValue * 0.95) / 50_000) * 50_000
+        : undefined;
+    onCompleteSigning(
+      offerPlayer.id,
+      isFree ? 0 : bidFee,
+      offerSalary,
+      dealType === 'emprestimo' ? 1 : offerYears,
+      isFree ? 'compra' : dealType,
+      { buyOptionFee, agentFee }
+    );
     setBidStage('done');
     setStageMessage(
       dealType === 'emprestimo'
@@ -678,8 +702,21 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                       : `Duração do Contrato: ${offerYears} anos`}
                   </label>
                   {dealType === 'emprestimo' ? (
-                    <div className="px-3 py-2 bg-sky-500/10 border border-sky-500/30 rounded text-[11px] text-sky-300">
-                      Acordo de empréstimo válido por 1 ano com taxa reduzida.
+                    <div className="space-y-2">
+                      <div className="px-3 py-2 bg-sky-500/10 border border-sky-500/30 rounded text-[11px] text-sky-300">
+                        Acordo de empréstimo válido por 1 ano com retorno automático ao fim da temporada.
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeBuyOption}
+                          onChange={(e) => setIncludeBuyOption(e.target.checked)}
+                          className="accent-emerald-500"
+                        />
+                        <span>
+                          Incluir opção de compra ({formatMoney(Math.round((offerPlayer.marketValue * 0.95) / 50_000) * 50_000)})
+                        </span>
+                      </label>
                     </div>
                   ) : (
                     <div className="grid grid-cols-4 gap-2">
@@ -698,6 +735,16 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                       ))}
                     </div>
                   )}
+                </div>
+                <div className="px-3 py-2 bg-[#080d17] border border-slate-800 rounded text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                  <span>Comissão do empresário (est.)</span>
+                  <span className="font-mono-num text-amber-300">
+                    {formatMoney(
+                      Math.round(
+                        (((offerPlayer.clubId === 'free_agent' ? offerSalary * 8 : bidFee * 0.06) + offerSalary * 2) / 500)
+                      ) * 500
+                    )}
+                  </span>
                 </div>
                 <button
                   onClick={handleSubmitContract}

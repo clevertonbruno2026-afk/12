@@ -495,6 +495,30 @@ export const ClubHistoryView: React.FC<ClubHistoryViewProps> = ({ state }) => {
               </table>
             )}
           </div>
+
+          {inspectedClub.id === userClubId && state.timeline && state.timeline.length > 0 && (
+            <div className="bg-[#0e1625] border border-slate-800 rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-lg font-bold text-white">
+                  Linha do Tempo da Carreira
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  {state.timeline.length} registro(s)
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/70 max-h-72 overflow-y-auto">
+                {state.timeline.slice(0, 20).map((ev) => (
+                  <div key={ev.id} className="py-2.5 flex items-start justify-between gap-4 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-white">{ev.title}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{ev.detail}</div>
+                    </div>
+                    <span className="font-mono-num text-[11px] text-slate-500 shrink-0">{ev.date}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -305,6 +305,36 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   {lastMonth.transfers >= 0 ? '+' : ''}{formatMoney(lastMonth.transfers)}
                 </div>
               </div>
+              {(lastMonth.merchandising !== undefined || lastMonth.prizeMoney !== undefined) && (
+                <>
+                  <div>
+                    <div className="text-slate-400">Merchandising</div>
+                    <div className="font-mono-num text-emerald-300 mt-0.5">
+                      {formatMoney(lastMonth.merchandising || 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Premiações</div>
+                    <div className="font-mono-num text-sky-300 mt-0.5">
+                      {formatMoney(lastMonth.prizeMoney || 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Viagens / Logística</div>
+                    <div className="font-mono-num text-rose-300 mt-0.5">
+                      -{formatMoney(lastMonth.travel || 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Dívida / Parcela</div>
+                    <div className="font-mono-num text-amber-300 mt-0.5">
+                      {club.debtBalance && club.debtBalance > 0
+                        ? formatMoney(club.debtBalance)
+                        : 'Sem dívidas'}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </section>

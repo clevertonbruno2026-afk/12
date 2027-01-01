@@ -16,7 +16,7 @@ interface SquadViewProps {
 }
 
 type ViewMode = 'geral' | 'estatisticas' | 'contratos' | 'dinamica' | 'comparar';
-type StatusFilter = 'ALL' | 'titular' | 'banco' | 'reserva' | 'lesionado' | 'convocado' | 'venda' | 'expirando';
+type StatusFilter = 'ALL' | 'titular' | 'banco' | 'reserva' | 'lesionado' | 'convocado' | 'venda' | 'expirando' | 'emprestado' | 'pendente';
 type SortKey =
   | 'position'
   | 'name'
@@ -91,6 +91,8 @@ export const SquadView: React.FC<SquadViewProps> = ({ state, onSelectPlayer, onT
       if (statusFilter === 'convocado' && !p.calledUpFor) return false;
       if (statusFilter === 'venda' && !p.transferListed) return false;
       if (statusFilter === 'expirando' && p.contractUntil > state.seasonYear) return false;
+      if (statusFilter === 'emprestado' && !p.loan) return false;
+      if (statusFilter === 'pendente' && !p.pendingRegistration) return false;
       if (query.trim()) {
         const q = query.toLowerCase();
         return (
@@ -585,6 +587,8 @@ export const SquadView: React.FC<SquadViewProps> = ({ state, onSelectPlayer, onT
             <option value="convocado">Convocados (Seleção)</option>
             <option value="venda">Listados para Venda</option>
             <option value="expirando">Fim de Contrato</option>
+            <option value="emprestado">Emprestados</option>
+            <option value="pendente">Pendentes (BID)</option>
           </select>
         </div>
 
@@ -666,6 +670,9 @@ export const SquadView: React.FC<SquadViewProps> = ({ state, onSelectPlayer, onT
                 } else if (p.suspendedMatches > 0) {
                   statusText = `Suspenso (${p.suspendedMatches}j)`;
                   statusClass = 'text-rose-400';
+                } else if (p.pendingRegistration) {
+                  statusText = 'Pendente (BID)';
+                  statusClass = 'text-amber-400';
                 } else if (isStarter) {
                   statusText = tactics?.captainId === p.id ? 'Titular (C)' : 'Titular';
                   statusClass = 'text-emerald-400';
@@ -695,6 +702,11 @@ export const SquadView: React.FC<SquadViewProps> = ({ state, onSelectPlayer, onT
                       </div>
                       <div className="text-[11px] text-slate-500">
                         {p.nationality} · Até {p.contractUntil}
+                        {p.loan && (
+                          <span className="text-sky-400">
+                            {' '}· Empr. ({state.clubs[p.loan.fromClubId]?.shortName || p.loan.fromClubId})
+                          </span>
+                        )}
                         {p.transferListed && <span className="text-amber-400"> · À venda</span>}
                       </div>
                     </td>

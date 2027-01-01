@@ -1,5 +1,16 @@
 import { Club, GameDifficulty, JobMarketState, JobVacancy, SaveState } from '../types/fm';
-import { formatMoney } from './attributes';
+import { LEAGUES } from '../data/clubs';
+import { formatMoney, getPlayerPersonality } from './attributes';
+
+export function getClubTier(club: Club | undefined): number {
+  if (!club) return 4;
+  const lg = LEAGUES[club.leagueId];
+  if (lg?.tier) return lg.tier;
+  if (club.reputation >= 82) return 1;
+  if (club.reputation >= 68) return 2;
+  if (club.reputation >= 55) return 3;
+  return 4;
+}
 
 const COACH_NAMES: Record<string, string[]> = {
   Brasil: [
@@ -109,6 +120,33 @@ export function estimateManagerSalary(reputation: number): number {
   return Math.round(base / 500) * 500;
 }
 
+export function getManagerLicense(state: SaveState): {
+  code: string;
+  label: string;
+  nextLabel?: string;
+} {
+  const rep = state.manager.reputation;
+  const played = state.careerStats.played;
+  const trophies = state.trophies.filter((t) => {
+    const hist = state.jobMarket?.history || [];
+    return t.clubId === state.manager.clubId || hist.some((h) => h.clubId === t.clubId);
+  }).length;
+
+  if (rep >= 85 && played >= 30 && trophies >= 1) {
+    return { code: 'FIFA PRO', label: 'Licença FIFA PRO' };
+  }
+  if (rep >= 75 && played >= 20) {
+    return { code: 'PRO', label: 'Licença Continental PRO', nextLabel: 'FIFA PRO (rep. 85+, 30j, título)' };
+  }
+  if (rep >= 65 && played >= 12) {
+    return { code: 'NAC A', label: 'Licença Nacional A', nextLabel: 'Continental PRO (rep. 75+, 20j)' };
+  }
+  if (rep >= 55 && played >= 6) {
+    return { code: 'NAC B', label: 'Licença Nacional B', nextLabel: 'Nacional A (rep. 65+, 12j)' };
+  }
+  return { code: 'NAC C', label: 'Licença Nacional C', nextLabel: 'Nacional B (rep. 55+, 6j)' };
+}
+
 export function getBoardStatus(
   confidence: number
 ): JobMarketState['boardStatus'] {
@@ -191,8 +229,16 @@ export function estimateHireChance(
   let chance = 0.5 + repGap * 0.028 + (winRate - 0.48) * 0.55 + diffMeta.hireChanceOffset;
 
   // Hard FM-style reputation ceiling: unknown coaches almost never jump straight to superclubs
-  if (repGap < -25) chance -= 0.4;
-  else if (repGap < -16) chance -= 0.24;
+  if (repGap < -25) chance -= 0.45;
+  else if (repGap < -16) chance -= 0.28;
+
+  // Division-jump realism: jumping 2+ tiers up from current club requires proven top reputation
+  const userClub = state.clubs[state.manager.clubId];
+  const userTier = getClubTier(userClub);
+  const targetTier = getClubTier(club);
+  const tierJump = userTier - targetTier; // positive = moving up divisions
+  if (tierJump >= 3 && state.manager.reputation < 78) chance -= 0.35;
+  else if (tierJump >= 2 && state.manager.reputation < 68) chance -= 0.22;
 
   // Recent sacking leaves a short stain in the market
   if (jm.lastSackedDate) {
@@ -524,19 +570,29 @@ export function evaluateUserBoardConfidence(
 
   if (club.boardConfidence < 24 && !jm.ultimatumSent) {
     jm.ultimatumSent = true;
+    Object.values(state.players).forEach((p) => {
+      if (p.clubId !== club.id) return;
+      const pers = getPlayerPersonality(p);
+      const drop = pers.loyalty >= 15 || pers.pressure >= 15 ? 1 : pers.loyalty <= 9 ? 6 : 4;
+      p.morale = Math.max(20, p.morale - drop);
+    });
     state.inbox.unshift({
       id: `msg_ultimatum_${club.id}_${state.currentDate}`,
       date: state.currentDate,
       from: `Presidente — ${club.name}`,
       role: 'Ultimato da Diretoria',
       subject: `ULTIMATO: seu cargo no ${club.shortName} está em risco`,
-      body: `A confiança da diretoria caiu para ${club.boardConfidence}%. A paciência da diretoria e da torcida chegou ao limite.\n\nExigimos uma reação imediata nos próximos jogos, caso contrário seremos forçados a buscar um novo comando técnico.`,
+      body: `A confiança da diretoria caiu para ${club.boardConfidence}%. A paciência da diretoria e da torcida chegou ao limite e a tensão já afeta o moral do vestiário.\n\nExigimos uma reação imediata nos próximos jogos, caso contrário seremos forçados a buscar um novo comando técnico.`,
       category: 'diretoria',
       read: false,
       important: true,
     });
   } else if (club.boardConfidence >= 48 && jm.ultimatumSent) {
     jm.ultimatumSent = false;
+    Object.values(state.players).forEach((p) => {
+      if (p.clubId !== club.id) return;
+      p.morale = Math.min(100, p.morale + 4);
+    });
     state.inbox.unshift({
       id: `msg_relief_${club.id}_${state.currentDate}`,
       date: state.currentDate,

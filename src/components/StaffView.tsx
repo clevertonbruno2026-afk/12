@@ -4,6 +4,7 @@ import {
   ALL_STAFF_ROLES,
   STAFF_ROLE_META,
   generateStaffState,
+  getStaffRecommendations,
 } from '../engine/staff';
 import { formatMoney } from '../engine/attributes';
 import {
@@ -22,6 +23,9 @@ interface StaffViewProps {
   state: SaveState;
   onHireStaff: (role: StaffRole, candidate: StaffMember) => void;
   onRefreshMarket: () => void;
+  onRenewStaff?: (role: StaffRole) => void;
+  onFireStaff?: (role: StaffRole) => void;
+  onToggleDelegation?: (key: 'autoRenewYouth' | 'autoTrainingRecovery' | 'autoKeepScoutsActive') => void;
 }
 
 const ROLE_ICON: Record<StaffRole, React.FC<{ className?: string }>> = {
@@ -51,6 +55,9 @@ export const StaffView: React.FC<StaffViewProps> = ({
   state,
   onHireStaff,
   onRefreshMarket,
+  onRenewStaff,
+  onFireStaff,
+  onToggleDelegation,
 }) => {
   const club = state.clubs[state.manager.clubId];
   const [selectedRole, setSelectedRole] = useState<StaffRole>('auxiliar');
@@ -238,6 +245,27 @@ export const StaffView: React.FC<StaffViewProps> = ({
                 <span className="font-mono-num text-slate-200">{formatMoney(currentMember.salary)}/sem</span>
               </div>
             </div>
+
+            {(onRenewStaff || onFireStaff) && (
+              <div className="flex items-center gap-2 pt-2 border-t border-slate-800/70">
+                {onRenewStaff && (
+                  <button
+                    onClick={() => onRenewStaff(selectedRole)}
+                    className="flex-1 py-1.5 px-2.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-medium rounded transition-colors cursor-pointer"
+                  >
+                    Renovar (+2a)
+                  </button>
+                )}
+                {onFireStaff && (
+                  <button
+                    onClick={() => onFireStaff(selectedRole)}
+                    className="flex-1 py-1.5 px-2.5 bg-rose-600/15 hover:bg-rose-600/25 border border-rose-500/40 text-rose-300 text-[11px] font-medium rounded transition-colors cursor-pointer"
+                  >
+                    Rescindir
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -324,6 +352,71 @@ export const StaffView: React.FC<StaffViewProps> = ({
             })}
           </div>
         </div>
+      </div>
+
+      {/* Relatório Automático dos Departamentos */}
+      <div className="bg-[#0e1625] border border-slate-800 rounded-lg p-5 space-y-3">
+        <div>
+          <h3 className="font-display text-lg font-bold text-white">
+            Relatório Automático da Comissão
+          </h3>
+          <p className="text-[11px] text-slate-400">
+            Pareceres atualizados por cada departamento com base no elenco, tática, lesões, observações e base Sub-20.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          {getStaffRecommendations(state).map((rec) => (
+            <div
+              key={rec.role}
+              className="p-3.5 rounded-md bg-[#0b1220] border border-slate-800 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">{rec.department}</span>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    rec.priority === 'alta'
+                      ? 'text-rose-400'
+                      : rec.priority === 'media'
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                  }`}
+                >
+                  {rec.priority === 'alta' ? 'Atenção' : rec.priority === 'media' ? 'Sugestão' : 'OK'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">{rec.message}</p>
+              <div className="text-[10px] text-slate-500">— {rec.authorName}</div>
+            </div>
+          ))}
+        </div>
+
+        {onToggleDelegation && (
+          <div className="pt-3 border-t border-slate-800/80 space-y-2">
+            <div className="text-[11px] font-semibold text-slate-400">
+              Delegação Automática de Tarefas
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+              {([
+                ['autoRenewYouth', 'Base: Renovar contratos ≤ 21 anos'],
+                ['autoTrainingRecovery', 'Físico: Ativar Recuperação se fadigados'],
+                ['autoKeepScoutsActive', 'Olheiros: Manter missões sempre ativas'],
+              ] as const).map(([key, label]) => (
+                <label
+                  key={key}
+                  className="flex items-center gap-2 px-3 py-2 rounded-md bg-[#0b1220] border border-slate-800 text-slate-200 cursor-pointer hover:border-slate-700"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(state.delegations?.[key])}
+                    onChange={() => onToggleDelegation(key)}
+                    className="accent-emerald-500"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

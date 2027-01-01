@@ -27,8 +27,10 @@ import {
   advanceOneDay,
   clearGameState,
   createNewCareer,
+  ensureValidClubLineup,
   getNextUserFixture,
   loadGameState,
+  logTimelineEvent,
   saveGameState,
   startNextSeason,
 } from './engine/season';
@@ -51,7 +53,9 @@ import {
 } from './engine/jobMarket';
 import {
   ensureStaffState,
+  fireStaffMember,
   refreshStaffCandidates,
+  renewStaffContract,
   STAFF_ROLE_META,
 } from './engine/staff';
 import { sound } from './engine/audio';
@@ -297,6 +301,7 @@ export default function App() {
       const p = draft.players[playerId];
       if (!p) return;
       p.morale = Math.min(100, p.morale + 10);
+      p.playingTimePromise = 'titular';
       draft.inbox.unshift({
         id: `msg_prom_${Date.now()}`,
         date: draft.currentDate,
@@ -330,15 +335,21 @@ export default function App() {
       }
 
       const candidates = Object.values(draft.clubs).filter(
-        (c) => c.id !== userClub.id && c.transferBudget >= p.marketValue * 0.65
+        (c) =>
+          c.id !== userClub.id &&
+          c.transferBudget >= p.marketValue * 0.65 &&
+          c.balance >= p.marketValue * 0.35
       );
-      const buyer =
-        candidates.length > 0
-          ? candidates[Math.floor(Math.random() * candidates.length)]
-          : Object.values(draft.clubs).find((c) => c.id !== userClub.id);
-      if (!buyer) return;
+      if (candidates.length === 0) {
+        toastMsg = `Nenhum clube possui orçamento disponível para fazer oferta por ${p.name} agora.`;
+        return;
+      }
+      const buyer = candidates[Math.floor(Math.random() * candidates.length)];
 
-      const amount = Math.round((p.marketValue * (0.82 + Math.random() * 0.25)) / 10000) * 10000;
+      const amount = Math.min(
+        buyer.transferBudget,
+        Math.round((p.marketValue * (0.82 + Math.random() * 0.25)) / 10000) * 10000
+      );
       draft.inbox.unshift({
         id: `msg_offer_${Date.now()}`,
         date: draft.currentDate,
@@ -598,13 +609,20 @@ export default function App() {
     playerId: string,
     fee: number,
     weeklySalary: number,
-    years: number
+    years: number,
+    dealType: 'compra' | 'emprestimo' = 'compra',
+    extras?: { buyOptionFee?: number; agentFee?: number }
   ) => {
     let signedName = '';
+    let errorMsg = '';
     commitState((draft) => {
       const p = draft.players[playerId];
       const userClub = draft.clubs[draft.manager.clubId];
       if (!p || !userClub || p.clubId === userClub.id) return;
+      if (fee > userClub.transferBudget) {
+        errorMsg = `Orçamento de transferências insuficiente (disponível: ${formatMoney(userClub.transferBudget)}).`;
+        return;
+      }
 
       const fromClubId = p.clubId;
       if (fromClubId !== 'free_agent' && draft.clubs[fromClubId]) {
@@ -614,26 +632,41 @@ export default function App() {
         if (oldTac) {
           oldTac.startingXI = oldTac.startingXI.filter((id) => id !== playerId);
           oldTac.bench = oldTac.bench.filter((id) => id !== playerId);
-          if (oldTac.captainId === playerId) oldTac.captainId = oldTac.startingXI[0] || '';
-          if (oldTac.penaltyTakerId === playerId) oldTac.penaltyTakerId = oldTac.startingXI[0] || '';
-          if (oldTac.freeKickTakerId === playerId) oldTac.freeKickTakerId = oldTac.startingXI[0] || '';
-          if (oldTac.cornerTakerId === playerId) oldTac.cornerTakerId = oldTac.startingXI[0] || '';
+          ensureValidClubLineup(fromClubId, draft, true);
         }
       }
 
-      userClub.transferBudget = Math.max(0, userClub.transferBudget - fee);
-      userClub.balance -= fee;
+      const agentFee = extras?.agentFee || 0;
+      userClub.transferBudget -= fee;
+      userClub.balance -= fee + agentFee;
       if (fee > 0 && draft.finances.length > 0) {
         draft.finances[draft.finances.length - 1].transfers -= fee;
-        draft.finances[draft.finances.length - 1].expenses += fee;
+        draft.finances[draft.finances.length - 1].expenses += fee + agentFee;
       }
 
+      const isLoan = dealType === 'emprestimo' && fromClubId !== 'free_agent';
       p.clubId = userClub.id;
       p.salary = weeklySalary;
-      p.contractUntil = draft.seasonYear + years;
+      p.contractUntil = draft.seasonYear + (isLoan ? 1 : years);
+      if (isLoan) {
+        p.loan = {
+          fromClubId,
+          untilSeasonYear: draft.seasonYear + 1,
+          fee,
+          wageShare: 1,
+          buyOptionFee: extras?.buyOptionFee,
+        };
+      } else {
+        delete p.loan;
+      }
       p.transferListed = false;
       p.morale = 88;
       draft.shortlist = draft.shortlist.filter((id) => id !== playerId);
+      draft.inbox.forEach((m) => {
+        if (m.action?.type === 'incoming_bid' && m.action.status === 'pending' && m.action.playerId === playerId) {
+          m.action.status = 'rejected';
+        }
+      });
 
       // Put on bench if space
       const myTac = draft.tactics[userClub.id];
@@ -656,14 +689,25 @@ export default function App() {
         date: draft.currentDate,
         from: 'Diretoria de Futebol',
         role: 'Mercado da Bola',
-        subject: `Contratação concluída: ${p.name}`,
-        body: `${p.name} (${p.position}, ${p.age} anos) assinou contrato por ${years === 1 ? '1 temporada' : `${years} anos`}${fee > 0 ? ` por ${formatMoney(fee)}` : ' em transferência gratuita'}. O atleta já está integrado ao elenco principal.`,
+        subject: isLoan ? `Empréstimo concluído: ${p.name}` : `Contratação concluída: ${p.name}`,
+        body: isLoan
+          ? `${p.name} (${p.position}, ${p.age} anos) chegou por empréstimo até a temporada ${draft.seasonYear + 1} (origem: ${draft.clubs[fromClubId]?.shortName || fromClubId})${fee > 0 ? `, com taxa de ${formatMoney(fee)}` : ''}. O atleta já está integrado ao elenco principal.`
+          : `${p.name} (${p.position}, ${p.age} anos) assinou contrato por ${years === 1 ? '1 temporada' : `${years} anos`}${fee > 0 ? ` por ${formatMoney(fee)}` : ' em transferência gratuita'}. O atleta já está integrado ao elenco principal.`,
         category: 'transferencia',
         read: false,
       });
+      logTimelineEvent(
+        draft,
+        isLoan ? 'emprestimo' : 'mercado',
+        isLoan ? `Empréstimo: ${p.name}` : `Contratação: ${p.name}`,
+        isLoan
+          ? `Chegou de ${draft.clubs[fromClubId]?.shortName || fromClubId} até ${draft.seasonYear + 1}${fee > 0 ? ` (${formatMoney(fee)})` : ''}.`
+          : `Assinou por ${years} ano(s)${fee > 0 ? ` por ${formatMoney(fee)}` : ' (livre)'}.`
+      );
       signedName = p.name;
     });
-    if (signedName) showToast(`${signedName} contratado com sucesso!`);
+    if (errorMsg) showToast(errorMsg);
+    else if (signedName) showToast(`${signedName} contratado com sucesso!`);
   };
 
   const handleRespondBid = (msgId: string, accept: boolean) => {
@@ -681,6 +725,16 @@ export default function App() {
         if (p.clubId !== userClub.id) {
           msg.action.status = 'rejected';
           toastMsg = `${p.name} não pertence mais ao elenco.`;
+          return;
+        }
+        if (buyer.transferBudget < amount) {
+          msg.action.status = 'rejected';
+          toastMsg = `Negócio cancelado: o ${buyer.shortName} não possui mais orçamento para cobrir a proposta.`;
+          return;
+        }
+        const mySquadCount = Object.values(draft.players).filter((pl) => pl.clubId === userClub.id).length;
+        if (mySquadCount <= 12) {
+          toastMsg = 'Você precisa manter pelo menos 12 atletas no elenco principal.';
           return;
         }
         msg.action.status = 'accepted';
@@ -702,10 +756,19 @@ export default function App() {
           draft.finances[draft.finances.length - 1].transfers += amount;
           draft.finances[draft.finances.length - 1].income += amount;
         }
-        buyer.transferBudget = Math.max(0, buyer.transferBudget - amount);
+        buyer.transferBudget -= amount;
         buyer.balance -= amount;
         p.clubId = buyer.id;
         p.transferListed = false;
+        draft.shortlist = draft.shortlist.filter((id) => id !== playerId);
+        if (draft.medicalTreatedIds) {
+          draft.medicalTreatedIds = draft.medicalTreatedIds.filter((id) => id !== playerId);
+        }
+        if (draft.international?.pendingCallUpsForClub) {
+          draft.international.pendingCallUpsForClub = draft.international.pendingCallUpsForClub.filter(
+            (id) => id !== playerId
+          );
+        }
 
         const myTac = draft.tactics[userClub.id];
         if (myTac) {
@@ -716,6 +779,7 @@ export default function App() {
           if (myTac.freeKickTakerId === playerId) myTac.freeKickTakerId = myTac.startingXI[0] || '';
           if (myTac.cornerTakerId === playerId) myTac.cornerTakerId = myTac.startingXI[0] || '';
         }
+        ensureValidClubLineup(buyer.id, draft, true);
 
         draft.transfers.unshift({
           id: `tr_sell_${Date.now()}`,
@@ -773,11 +837,12 @@ export default function App() {
   const handleRespondYouth = (msgId: string, promote: boolean) => {
     commitState((draft) => {
       const msg = draft.inbox.find((m) => m.id === msgId);
-      if (!msg || !msg.action || msg.action.type !== 'youth_intake') return;
+      if (!msg || !msg.action || msg.action.type !== 'youth_intake' || msg.action.status !== 'pending') return;
       if (promote) {
         const yp = draft.youthPlayers[msg.action.playerId];
         if (yp) {
           yp.isYouth = false;
+          yp.clubId = draft.manager.clubId;
           draft.players[yp.id] = yp;
           delete draft.youthPlayers[yp.id];
           const myTac = draft.tactics[draft.manager.clubId];
@@ -1102,6 +1167,10 @@ export default function App() {
               onRespondNationalOffer={handleRespondNationalOffer}
               onRespondClubOffer={handleRespondClubOffer}
               onOpenPressConference={handleOpenPressConference}
+              onOpenPlayer={(pid) => {
+                const p = gameState.players[pid];
+                if (p) setSelectedPlayer(p);
+              }}
             />
           )}
 
@@ -1276,20 +1345,17 @@ export default function App() {
                   if (!p || !club || p.injuryDays <= 0) return;
                   if (mode === 'physio') {
                     const cost = Math.max(15000, Math.round(p.salary * 1.5));
+                    if (club.balance < cost) {
+                      showToast('Saldo insuficiente para fisioterapia intensiva.');
+                      return;
+                    }
                     club.balance -= cost;
                     const reduced = Math.max(1, Math.floor(p.injuryDays * 0.65));
                     p.injuryDays = reduced;
                     draft.medicalTreatedIds = Array.from(new Set([...(draft.medicalTreatedIds || []), p.id]));
-                    showToast(`Fisioterapia intensiva em ${p.name}: restam ${reduced} dia(s).`);
+                    showToast(`Fisioterapia intensiva em ${p.name}: previsão atualizada para ${reduced} dia(s). O DM fará a liberação automática.`);
                   } else {
-                    p.injuryDays = 0;
-                    p.injuryName = undefined;
-                    p.condition = Math.max(45, p.condition - 15);
-                    p.morale = Math.max(30, p.morale - 4);
-                    if (draft.medicalTreatedIds) {
-                      draft.medicalTreatedIds = draft.medicalTreatedIds.filter((id) => id !== p.id);
-                    }
-                    showToast(`${p.name} liberado no sacrifício (infiltração aplicada).`);
+                    showToast('A liberação é controlada automaticamente pelo Departamento Médico.');
                   }
                 });
               }}
@@ -1328,6 +1394,35 @@ export default function App() {
                   refreshStaffCandidates(draft);
                 });
                 showToast('Lista de profissionais da Comissão Técnica atualizada!');
+              }}
+              onRenewStaff={(role: StaffRole) => {
+                let msg = '';
+                commitState((draft) => {
+                  const res = renewStaffContract(draft, role);
+                  msg = res.message;
+                  if (res.ok) {
+                    logTimelineEvent(draft, 'diretoria', 'Renovação na Comissão', res.message);
+                  }
+                });
+                if (msg) showToast(msg);
+              }}
+              onFireStaff={(role: StaffRole) => {
+                let msg = '';
+                commitState((draft) => {
+                  const res = fireStaffMember(draft, role);
+                  msg = res.message;
+                  if (res.ok) {
+                    logTimelineEvent(draft, 'diretoria', 'Mudança na Comissão', res.message);
+                  }
+                });
+                if (msg) showToast(msg);
+              }}
+              onToggleDelegation={(key) => {
+                commitState((draft) => {
+                  if (!draft.delegations) draft.delegations = {};
+                  draft.delegations[key] = !draft.delegations[key];
+                });
+                showToast('Preferência de delegação atualizada.');
               }}
             />
           )}
@@ -1471,6 +1566,139 @@ export default function App() {
           onCriticize={handleCriticizePlayer}
           onPromisePlayingTime={handlePromisePlayingTime}
           onOfferToClubs={handleOfferToClubs}
+          onRegisterPlayer={(pid) => {
+            commitState((draft) => {
+              const pl = draft.players[pid];
+              if (!pl || !pl.pendingRegistration) return;
+              pl.pendingRegistration = false;
+              pl.pendingRegistrationReason = undefined;
+              ensureValidClubLineup(draft.manager.clubId, draft, true);
+              draft.inbox.unshift({
+                id: `msg_reg_${pid}_${Date.now()}`,
+                date: draft.currentDate,
+                from: 'Secretaria de Registros',
+                role: 'BID / Federação',
+                subject: `Atleta regularizado: ${pl.name}`,
+                body: `${pl.name} teve sua documentação regularizada junto à federação e já está liberado para atuar em partidas oficiais.`,
+                category: 'diretoria',
+                read: false,
+              });
+              logTimelineEvent(
+                draft,
+                'diretoria',
+                `Regularização (BID): ${pl.name}`,
+                `Documentação aprovada; atleta liberado para partidas oficiais.`
+              );
+            });
+          }}
+          onLoanOutPlayer={(pid) => {
+            let msg = '';
+            commitState((draft) => {
+              const pl = draft.players[pid];
+              const userClub = draft.clubs[draft.manager.clubId];
+              if (!pl || !userClub || pl.loan) return;
+              const userSquadCount = Object.values(draft.players).filter((x) => x.clubId === userClub.id).length;
+              if (userSquadCount <= 13) {
+                msg = 'Elenco muito curto para emprestar atletas neste momento.';
+                return;
+              }
+              const target = Object.values(draft.clubs)
+                .filter((c) => c.id !== userClub.id && c.country === userClub.country && c.reputation <= userClub.reputation + 4)
+                .sort((a, b) => Math.abs(a.reputation - (userClub.reputation - 6)) - Math.abs(b.reputation - (userClub.reputation - 6)))[0];
+              if (!target) {
+                msg = 'Nenhum clube interessado em empréstimo no momento.';
+                return;
+              }
+              const loanFee = Math.round(pl.marketValue * 0.06);
+              const buyOptionFee = Math.round(pl.marketValue * 1.05);
+              pl.loan = {
+                fromClubId: userClub.id,
+                untilSeasonYear: draft.seasonYear + 1,
+                fee: loanFee,
+                wageShare: 1,
+                buyOptionFee,
+              };
+              pl.clubId = target.id;
+              userClub.balance += loanFee;
+              ensureValidClubLineup(userClub.id, draft, true);
+              ensureValidClubLineup(target.id, draft, true);
+              draft.transfers.unshift({
+                id: `tr_loan_${Date.now()}`,
+                date: draft.currentDate,
+                playerId: pl.id,
+                playerName: pl.name,
+                fromClubId: userClub.id,
+                toClubId: target.id,
+                fee: loanFee,
+              });
+              draft.inbox.unshift({
+                id: `msg_loan_out_${pl.id}_${draft.currentDate}`,
+                date: draft.currentDate,
+                from: 'Diretoria de Futebol',
+                role: 'Empréstimos',
+                subject: `Atleta emprestado: ${pl.name} → ${target.shortName}`,
+                body: `${pl.name} foi emprestado ao ${target.name} até a temporada ${draft.seasonYear + 1} (taxa: ${formatMoney(loanFee)}, opção de compra: ${formatMoney(buyOptionFee)}). Ele retornará automaticamente ao final da temporada.`,
+                category: 'transferencia',
+                read: false,
+              });
+              logTimelineEvent(
+                draft,
+                'emprestimo',
+                `Empréstimo de saída: ${pl.name}`,
+                `Cedido ao ${target.shortName} até ${draft.seasonYear + 1} (opção de compra: ${formatMoney(buyOptionFee)}).`
+              );
+              msg = `${pl.name} emprestado ao ${target.shortName}!`;
+            });
+            if (msg) showToast(msg);
+          }}
+          onExerciseBuyOption={(pid) => {
+            let msg = '';
+            commitState((draft) => {
+              const pl = draft.players[pid];
+              const userClub = draft.clubs[draft.manager.clubId];
+              if (!pl || !userClub || !pl.loan?.buyOptionFee) return;
+              const fee = pl.loan.buyOptionFee;
+              if (userClub.transferBudget < fee) {
+                msg = `Orçamento insuficiente para exercer compra (${formatMoney(fee)}).`;
+                return;
+              }
+              const parentClub = draft.clubs[pl.loan.fromClubId];
+              userClub.transferBudget -= fee;
+              userClub.balance -= fee;
+              if (parentClub) {
+                parentClub.transferBudget += fee;
+                parentClub.balance += fee;
+              }
+              if (draft.finances.length > 0) {
+                draft.finances[draft.finances.length - 1].transfers -= fee;
+                draft.finances[draft.finances.length - 1].expenses += fee;
+              }
+              delete pl.loan;
+              pl.contractUntil = draft.seasonYear + 4;
+              draft.transfers.unshift({
+                id: `tr_opt_${Date.now()}`,
+                date: draft.currentDate,
+                playerId: pl.id,
+                playerName: pl.name,
+                fromClubId: parentClub?.id || 'free_agent',
+                toClubId: userClub.id,
+                fee,
+              });
+              logTimelineEvent(
+                draft,
+                'mercado',
+                `Opção de compra exercida: ${pl.name}`,
+                `Adquirido em definitivo por ${formatMoney(fee)} até ${pl.contractUntil}.`
+              );
+              msg = `${pl.name} comprado em definitivo por ${formatMoney(fee)}!`;
+            });
+            if (msg) showToast(msg);
+          }}
+          parentClubName={
+            liveSelectedPlayer.loan?.fromClubId
+              ? gameState.clubs[liveSelectedPlayer.loan.fromClubId]?.shortName
+              : undefined
+          }
           onSetFocus={handleSetPlayerFocus}
           onRelease={handleReleasePlayer}
           onToggleShortlist={handleToggleShortlist}

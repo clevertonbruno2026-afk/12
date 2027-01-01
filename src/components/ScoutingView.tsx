@@ -5,6 +5,7 @@ import {
   getOverallColorClass,
   getPositionColorClass,
   getPositionGroup,
+  getScoutEstimate,
   getStarRating,
 } from '../engine/attributes';
 import { ClubCrest } from './ClubCrest';
@@ -94,7 +95,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           <tbody className="divide-y divide-slate-800/60">
             {list.map((p) => {
               const c = state.clubs[p.clubId];
-              const stars = Math.round(getStarRating(p.potential));
+              const isScouted = state.scoutedIds.includes(p.id);
+              const chiefRating = state.staff?.members?.chefe_olheiros?.rating ?? 11;
+              const est = getScoutEstimate(p, isScouted, chiefRating, p.clubId === userClubId);
+              const stars = Math.round(getStarRating(est.exact ? p.potential : Math.round((est.minPot + est.maxPot) / 2)));
               const starred = state.shortlist.includes(p.id);
               return (
                 <tr key={p.id} className="hover:bg-[#152238] transition-colors">
@@ -108,7 +112,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     >
                       {p.name}
                     </button>
-                    <div className="text-[11px] text-slate-500">{p.nationality}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {p.nationality}
+                      {!est.exact && <span className="ml-1 text-slate-600">· Est. {est.confidence}%</span>}
+                    </div>
                   </td>
                   <td className="py-2.5 px-2">
                     {c ? (
@@ -130,10 +137,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                   </td>
                   <td className="py-2.5 px-2 text-right font-mono-num text-slate-300">{p.age}</td>
                   <td className={`py-2.5 px-2 text-right font-mono-num font-bold ${getOverallColorClass(p.overall)}`}>
-                    {p.overall}
+                    {est.ovrLabel}
                   </td>
                   <td className="py-2.5 px-2 text-right font-mono-num font-semibold text-amber-300">
-                    {p.potential}
+                    {est.potLabel}
                   </td>
                   <td className="py-2.5 px-2">
                     <div className="flex items-center justify-center gap-0.5">

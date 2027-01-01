@@ -9,6 +9,110 @@ import {
   PositionCode,
   SaveState,
 } from '../types/fm';
+import { getClubTier, getDifficultyMeta, getGameDifficulty, getManagerLicense } from './jobMarket';
+
+export function getNationalCoachRequirements(fifaPoints: number): {
+  minRep: number;
+  minMatches: number;
+  minWinRate: number;
+  minTrophies: number;
+  maxTier: number;
+  tierLabel: string;
+} {
+  // Tier 1 world powers (Brasil, Argentina, França, Espanha, Inglaterra, Portugal)
+  if (fifaPoints >= 1750) {
+    return { minRep: 82, minMatches: 22, minWinRate: 0.58, minTrophies: 1, maxTier: 1, tierLabel: 'Elite Mundial' };
+  }
+  // Tier 2 strong contenders (Alemanha, Itália, Colômbia, Uruguai)
+  if (fifaPoints >= 1650) {
+    return { minRep: 73, minMatches: 14, minWinRate: 0.52, minTrophies: 0, maxTier: 2, tierLabel: 'Primeira Prateleira' };
+  }
+  // Tier 3 solid mid-tier nations (Equador, Peru, Venezuela)
+  if (fifaPoints >= 1500) {
+    return { minRep: 60, minMatches: 10, minWinRate: 0.46, minTrophies: 0, maxTier: 3, tierLabel: 'Intermediária' };
+  }
+  // Tier 4 developing nations (Chile, Paraguai, Bolívia)
+  return { minRep: 50, minMatches: 6, minWinRate: 0.42, minTrophies: 0, maxTier: 4, tierLabel: 'Em Desenvolvimento' };
+}
+
+export function estimateNationalHireChance(
+  state: SaveState,
+  team: { code: string; name: string; fifaPoints: number }
+): {
+  chance: number;
+  eligible: boolean;
+  minRep: number;
+  reason?: string;
+} {
+  const req = getNationalCoachRequirements(team.fifaPoints);
+  const diffMeta = getDifficultyMeta(getGameDifficulty(state));
+  const club = state.clubs[state.manager.clubId];
+  const userTier = getClubTier(club);
+  const rep = state.manager.reputation;
+  const played = state.careerStats.played;
+  const winRate = played > 0 ? state.careerStats.won / played : 0;
+  const jmHistory = state.jobMarket?.history || [];
+  const userTrophies = state.trophies.filter(
+    (t) => t.clubId === state.manager.clubId || jmHistory.some((h) => h.clubId === t.clubId)
+  ).length;
+
+  // Check whether manager has prior experience in a top division
+  const coachedTopTier = jmHistory.some((h) => getClubTier(state.clubs[h.clubId]) <= req.maxTier);
+  const repGap = rep - req.minRep;
+
+  // Hard FM-style gate for elite federations (e.g. Brasil will not call a Série D rookie)
+  const license = getManagerLicense(state);
+  if (rep < req.minRep - 8 || (team.fifaPoints >= 1750 && played < 15)) {
+    const reason =
+      team.fifaPoints >= 1750
+        ? `A federação de ${team.name} exige trajetória consolidada na elite (reputação ${req.minRep}+, ${req.minMatches}+ jogos e títulos; atual: rep. ${rep}, ${played} jogos, ${license.label}).`
+        : `A federação de ${team.name} busca um treinador com reputação mínima próxima de ${req.minRep} (atual: ${rep}, ${license.label}).`;
+    return { chance: 0, eligible: false, minRep: req.minRep, reason };
+  }
+
+  let chance =
+    0.45 +
+    repGap * 0.032 +
+    (winRate - req.minWinRate) * 0.85 +
+    Math.min(0.24, userTrophies * 0.08) +
+    diffMeta.hireChanceOffset;
+
+  // Division penalty: managing in Série D/C makes elite national jobs extremely unlikely
+  if (userTier > req.maxTier && !coachedTopTier) {
+    const tierDiff = userTier - req.maxTier;
+    chance -= tierDiff * 0.22;
+  }
+
+  if (played < req.minMatches) {
+    chance -= 0.25;
+  }
+  if (userTrophies < req.minTrophies) {
+    chance -= 0.16;
+  }
+  if (state.jobMarket?.lastSackedDate) {
+    const daysSinceSack = Math.floor(
+      (new Date(state.currentDate + 'T12:00:00').getTime() -
+        new Date(state.jobMarket.lastSackedDate + 'T12:00:00').getTime()) /
+        86400000
+    );
+    if (daysSinceSack < 60 && team.fifaPoints >= 1650) {
+      chance -= 0.25;
+    }
+  }
+
+  chance = Math.max(0.01, Math.min(0.92, chance));
+  const eligible = chance >= 0.42 && rep >= req.minRep - 4;
+  let reason: string | undefined;
+  if (!eligible) {
+    reason =
+      userTier > req.maxTier && !coachedTopTier
+        ? `A federação priorizou técnicos com experiência em divisões superiores à atual (meta: Série ${req.maxTier === 1 ? 'A / Elite' : req.maxTier === 2 ? 'A ou B' : 'A–C'}).`
+        : userTrophies < req.minTrophies
+        ? `A federação de ${team.name} valorizou candidatos com títulos relevantes no currículo.`
+        : `Sua reputação (${rep}) ou aproveitamento recente (${Math.round(winRate * 100)}%) ainda está abaixo do perfil exigido por ${team.name}.`;
+  }
+  return { chance, eligible, minRep: req.minRep, reason };
+}
 
 export interface NationMeta {
   code: string;
@@ -791,17 +895,28 @@ export function sendNationalCoachOffer(state: SaveState, preferredCode?: string)
   const intl = ensureInternationalState(state);
   if (intl.userNationCode) return false;
 
-  const candidates = NATIONAL_TEAM_CATALOG.filter((n) => !intl.invitedCodes.includes(n.code));
+  const played = state.careerStats.played;
+  const candidates = NATIONAL_TEAM_CATALOG.filter((n) => {
+    if (intl.invitedCodes.includes(n.code)) return false;
+    const req = getNationalCoachRequirements(n.fifaPoints);
+    if (played < req.minMatches) return false;
+    const ev = estimateNationalHireChance(state, n);
+    return ev.eligible && ev.chance >= 0.48;
+  });
   if (candidates.length === 0) return false;
 
-  let chosen = preferredCode ? candidates.find((c) => c.code === preferredCode) : undefined;
-  if (!chosen) {
-    // Prefer manager's nationality first, else club's country, else random strong federation
+  let chosen: (typeof candidates)[number] | undefined;
+  if (preferredCode) {
+    chosen = candidates.find((c) => c.code === preferredCode);
+    if (!chosen) return false;
+  } else {
+    // Prefer manager's nationality/club country only if they genuinely meet that federation's criteria
     chosen =
       candidates.find((c) => c.name === state.manager.nationality) ||
       candidates.find((c) => c.name === state.clubs[state.manager.clubId]?.country) ||
-      candidates[Math.floor(Math.random() * candidates.length)];
+      candidates.sort((a, b) => a.fifaPoints - b.fifaPoints)[0];
   }
+  if (!chosen) return false;
   intl.invitedCodes.push(chosen.code);
 
   state.inbox.unshift({
@@ -986,20 +1101,14 @@ export function advanceInternationalDay(state: SaveState): number {
     checkAndAdvanceInternationalKnockouts(state);
   }
 
-  // Resolve pending national team vacancy applications
+  // Resolve pending national team vacancy applications with realistic FM federation standards
   const vacancies = intl.vacancies || [];
   for (const vac of vacancies) {
     if (vac.applied && vac.decision === 'pending' && vac.decisionDate && vac.decisionDate <= date) {
       const team = intl.teams[vac.nationCode];
       if (!team) continue;
-      const expectedRep = Math.round(45 + (team.fifaPoints - 1350) * 0.08);
-      const winRate =
-        state.careerStats.played > 0 ? state.careerStats.won / state.careerStats.played : 0.45;
-      const chance = Math.max(
-        0.25,
-        Math.min(0.95, 0.52 + (state.manager.reputation - expectedRep) * 0.015 + (winRate - 0.45) * 0.55)
-      );
-      if (Math.random() < chance) {
+      const evalNat = estimateNationalHireChance(state, team);
+      if (evalNat.chance > 0 && Math.random() < evalNat.chance) {
         vac.decision = 'offered';
         if (!intl.invitedCodes.includes(vac.nationCode)) intl.invitedCodes.push(vac.nationCode);
         state.inbox.unshift({
@@ -1008,7 +1117,7 @@ export function advanceInternationalDay(state: SaveState): number {
           from: `Federação — ${team.name}`,
           role: 'Convite Oficial de Seleção',
           subject: `Proposta aprovada: assuma a Seleção de ${team.name}`,
-          body: `Após avaliar sua candidatura, a federação de ${team.name} (${team.confederation}) aprovou seu nome como novo técnico principal da seleção.\n\nNo modelo de dupla função, você mantém seu clube atual (se tiver um) e assume as convocações e torneios oficiais de ${team.name}.`,
+          body: `Após avaliar sua candidatura e seu histórico profissional, a federação de ${team.name} (${team.confederation}) aprovou seu nome como novo técnico principal da seleção.\n\nNo modelo de dupla função, você mantém seu clube atual (se tiver um) e assume as convocações e torneios oficiais de ${team.name}.`,
           category: 'diretoria',
           read: false,
           important: true,
@@ -1022,13 +1131,16 @@ export function advanceInternationalDay(state: SaveState): number {
         msgs++;
       } else {
         vac.decision = 'rejected';
+        const reason =
+          evalNat.reason ||
+          `A federação de ${team.name} optou por um treinador com maior experiência internacional (reputação recomendada: ${evalNat.minRep}+).`;
         state.inbox.unshift({
           id: `msg_nat_rej_${vac.nationCode}_${date}`,
           date,
           from: `Federação — ${team.name}`,
           role: 'Processo Seletivo',
           subject: `Candidatura não aprovada: ${team.name}`,
-          body: `Agradecemos seu interesse no comando da Seleção de ${team.name}. Desta vez, a federação optou por outro perfil.`,
+          body: `Agradecemos seu interesse no comando da Seleção de ${team.name}.\n\nMotivo: ${reason}`,
           category: 'diretoria',
           read: false,
         });
@@ -1037,24 +1149,121 @@ export function advanceInternationalDay(state: SaveState): number {
     }
   }
 
-  // Send organic national team coach invitation after strong club performance
+  // Keep the international coaching ecosystem alive on Sundays: fill stale unapplied vacancies with AI coaches
+  if (new Date(date + 'T12:00:00').getDay() === 0 && intl.vacancies && intl.vacancies.length > 0) {
+    const stale = intl.vacancies.filter((v) => !v.applied && addDaysIso(v.openedDate, 28) <= date);
+    if (stale.length > 0) {
+      const targetVac = stale[0];
+      const team = intl.teams[targetVac.nationCode];
+      if (team) {
+        team.coachName = NATION_BY_CODE[targetVac.nationCode]?.coachName || 'Treinador Internacional';
+      }
+      intl.vacancies = intl.vacancies.filter((v) => v.nationCode !== targetVac.nationCode);
+    }
+  }
+
+  // Send organic national team coach invitation ONLY when reputation, matches & win rate genuinely match federation tier
   if (
     !intl.userNationCode &&
-    state.careerStats.played >= 4 &&
-    state.careerStats.won >= 2
+    state.careerStats.played >= 8 &&
+    state.careerStats.won >= 4
   ) {
     const hasPending = state.inbox.some(
       (m) => m.action?.type === 'national_offer' && m.action.status === 'pending'
     );
     const shouldInvite =
       !hasPending &&
-      (intl.invitedCodes.length === 0 ||
-        (new Date(date + 'T12:00:00').getDay() === 0 &&
-          state.careerStats.played >= 10 &&
-          state.careerStats.won / Math.max(1, state.careerStats.played) >= 0.55 &&
-          Math.random() < 0.08));
+      new Date(date + 'T12:00:00').getDay() === 0 &&
+      state.careerStats.won / Math.max(1, state.careerStats.played) >= 0.5 &&
+      Math.random() < 0.06;
     if (shouldInvite && sendNationalCoachOffer(state)) msgs++;
+  }
+
+  // Monthly independent Sub-20 friendly matches (20th of each month)
+  if (date.endsWith('-20')) {
+    ensureU20Squads(state);
+    if (!intl.u20Results) intl.u20Results = [];
+    const codes = Object.keys(intl.teams).filter((c) => (intl.teams[c].u20SquadIds?.length || 0) >= 6);
+    if (codes.length >= 2) {
+      const shuffled = [...codes].sort(() => Math.random() - 0.5);
+      const u20Str = (code: string) => {
+        const ids = intl.teams[code].u20SquadIds || [];
+        const list = ids
+          .map((id) => state.players[id] || state.youthPlayers?.[id])
+          .filter((p): p is Player => Boolean(p));
+        if (list.length === 0) return 60;
+        return list.reduce((s, p) => s + p.overall, 0) / list.length;
+      };
+      const pairs = Math.min(4, Math.floor(shuffled.length / 2));
+      for (let i = 0; i < pairs; i++) {
+        const homeCode = shuffled[i * 2];
+        const awayCode = shuffled[i * 2 + 1];
+        const diff = (u20Str(homeCode) - u20Str(awayCode)) * 0.08 + 0.15;
+        const homeGoals = Math.max(0, Math.round(Math.random() * 2.4 + Math.max(0, diff)));
+        const awayGoals = Math.max(0, Math.round(Math.random() * 2.1 + Math.max(0, -diff)));
+        intl.u20Results.unshift({
+          id: `u20_${homeCode}_${awayCode}_${date}`,
+          date,
+          homeCode,
+          awayCode,
+          homeGoals,
+          awayGoals,
+          label: 'Amistoso Sub-20',
+        });
+      }
+      if (intl.u20Results.length > 24) intl.u20Results.length = 24;
+    }
   }
 
   return msgs;
 }
+
+const U20_COACH_SUFFIX: Record<string, string> = {
+  BRA: 'Ramon Menezes (Sub-20)',
+  ARG: 'Diego Placente (Sub-20)',
+  URU: 'Marcelo Broli (Sub-20)',
+  COL: 'César Torres (Sub-20)',
+  ESP: 'Santi Denia (Sub-20)',
+  FRA: 'Bernard Diomède (Sub-20)',
+  ENG: 'Ian Foster (Sub-20)',
+  GER: 'Hannes Wolf (Sub-20)',
+  POR: 'Joaquim Milheiro (Sub-20)',
+  ITA: 'Bernardo Corradi (Sub-20)',
+};
+
+export function getU20EligiblePlayersForNation(
+  nationCode: string,
+  state: SaveState
+): Player[] {
+  const nation = NATION_BY_CODE[nationCode];
+  if (!nation) return [];
+  const seniorPool = Object.values(state.players).filter(
+    (p) => p.age <= 20 && getPlayerEligibleNationCode(p) === nationCode
+  );
+  const youthPool = Object.values(state.youthPlayers || {}).filter(
+    (p) => p.age <= 20 && getPlayerEligibleNationCode(p) === nationCode
+  );
+  const seen = new Set<string>();
+  return [...seniorPool, ...youthPool]
+    .filter((p) => {
+      if (seen.has(p.id)) return false;
+      seen.add(p.id);
+      return true;
+    })
+    .sort((a, b) => b.potential - a.potential || b.overall - a.overall);
+}
+
+export function ensureU20Squads(state: SaveState): void {
+  const intl = ensureInternationalState(state);
+  Object.values(intl.teams).forEach((team) => {
+    if (!team.youthCoachName) {
+      team.youthCoachName = U20_COACH_SUFFIX[team.code] || `Comissão Sub-20 (${team.name})`;
+    }
+    if (!team.u20SquadIds || team.u20SquadIds.length === 0) {
+      team.u20SquadIds = getU20EligiblePlayersForNation(team.code, state)
+        .slice(0, 18)
+        .map((p) => p.id);
+    }
+  });
+}
+

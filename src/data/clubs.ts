@@ -1711,7 +1711,9 @@ const apply2027Overrides = (club: Club): Club => {
 
   if (newLeague === 'brasileirao') {
     reputation = Math.max(reputation, 72);
-    transferBudget = Math.max(transferBudget, 8_000_000);
+    if (club.id !== 'coritiba') {
+      transferBudget = Math.max(transferBudget, 8_000_000);
+    }
     wageBudget = Math.max(wageBudget, 560_000);
     balance = Math.max(balance, 24_000_000);
   } else if (newLeague === 'serie_b' && club.leagueId !== 'brasileirao') {

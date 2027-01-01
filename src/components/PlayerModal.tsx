@@ -4,6 +4,8 @@ import {
   formatMoney,
   getAttrColorClass,
   getOverallColorClass,
+  getPersonalityLabel,
+  getPlayerPersonality,
   getPositionColorClass,
   getRatingColorClass,
   getStarRating,
@@ -28,6 +30,10 @@ interface PlayerModalProps {
   onCriticize?: (playerId: string) => void;
   onPromisePlayingTime?: (playerId: string) => void;
   onOfferToClubs?: (playerId: string) => void;
+  onRegisterPlayer?: (playerId: string) => void;
+  onLoanOutPlayer?: (playerId: string) => void;
+  onExerciseBuyOption?: (playerId: string) => void;
+  parentClubName?: string;
 }
 
 const FOCUS_OPTIONS: { id: IndividualFocus; label: string }[] = [
@@ -58,6 +64,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   onCriticize,
   onPromisePlayingTime,
   onOfferToClubs,
+  onRegisterPlayer,
+  onLoanOutPlayer,
+  onExerciseBuyOption,
+  parentClubName,
 }) => {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmRelease, setConfirmRelease] = useState(false);
@@ -190,6 +200,27 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     <span>Alt: {player.altPositions.join(', ')}</span>
                   </>
                 )}
+                <span>·</span>
+                <span className="text-slate-300">
+                  {getPersonalityLabel(getPlayerPersonality(player))}
+                </span>
+                {player.loan && (
+                  <>
+                    <span>·</span>
+                    <span className="text-sky-400">
+                      Emprestado de {parentClubName || player.loan.fromClubId} até {player.loan.untilSeasonYear}
+                      {player.loan.buyOptionFee ? ` (opção: ${formatMoney(player.loan.buyOptionFee)})` : ''}
+                    </span>
+                  </>
+                )}
+                {player.pendingRegistration && (
+                  <>
+                    <span>·</span>
+                    <span className="text-amber-400 font-semibold">
+                      Pendente de Regularização{player.pendingRegistrationReason ? ` (${player.pendingRegistrationReason})` : ''}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -259,6 +290,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             </div>
           </div>
         </div>
+
+        {(player.careerApps || 0) > 0 && (
+          <div className="px-6 py-2 bg-[#0b1220] border-b border-slate-800/80 text-[11px] text-slate-400 flex items-center gap-4">
+            <span className="font-semibold text-slate-300">Histórico na carreira:</span>
+            <span className="font-mono-num">{(player.careerApps || 0) + player.stats.apps} jogos</span>
+            <span className="font-mono-num">{(player.careerGoals || 0) + player.stats.goals} gols</span>
+            <span className="font-mono-num">{(player.careerAssists || 0) + player.stats.assists} assist.</span>
+          </div>
+        )}
 
         {player.injuryDays > 0 && (
           <div className="mx-6 mt-4 px-4 py-2.5 bg-rose-500/12 border border-rose-500/30 rounded-md text-xs text-rose-300">
@@ -437,6 +477,37 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   </div>
                 </div>
               )}
+              {(() => {
+                const pers = getPlayerPersonality(player);
+                const traits: [string, number][] = [
+                  ['Ambição', pers.ambition],
+                  ['Profiss.', pers.professionalism],
+                  ['Lealdade', pers.loyalty],
+                  ['Temperam.', pers.temperament],
+                  ['Pressão', pers.pressure],
+                  ['Consist.', pers.consistency],
+                ];
+                return (
+                  <div className="pt-2.5 mt-2 border-t border-slate-800/80">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                        Personalidade
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {getPersonalityLabel(pers)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                      {traits.map(([label, val]) => (
+                        <div key={label} className="flex items-center justify-between">
+                          <span className="text-slate-500">{label}</span>
+                          <span className={`font-mono-num ${getAttrColorClass(val)}`}>{val}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -584,6 +655,42 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     className="px-3 py-1.5 bg-slate-800 hover:bg-sky-600/25 border border-slate-700 hover:border-sky-500/40 text-sky-200 text-xs font-medium rounded-md transition-colors cursor-pointer"
                   >
                     Prometer Minutos
+                  </button>
+                )}
+
+                {onRegisterPlayer && player.pendingRegistration && (
+                  <button
+                    onClick={() => {
+                      onRegisterPlayer(player.id);
+                      setFeedback(`${player.name} regularizado na federação e liberado para jogar!`);
+                    }}
+                    className="px-3 py-1.5 bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-xs font-medium rounded-md transition-colors cursor-pointer"
+                  >
+                    Regularizar (BID)
+                  </button>
+                )}
+
+                {onExerciseBuyOption && player.loan?.buyOptionFee && (
+                  <button
+                    onClick={() => {
+                      onExerciseBuyOption(player.id);
+                      setFeedback(`Opção de compra solicitada para ${player.name} (${formatMoney(player.loan!.buyOptionFee!)}).`);
+                    }}
+                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-medium rounded-md transition-colors cursor-pointer"
+                  >
+                    Exercer Compra ({formatMoney(player.loan.buyOptionFee)})
+                  </button>
+                )}
+
+                {onLoanOutPlayer && !player.loan && (
+                  <button
+                    onClick={() => {
+                      onLoanOutPlayer(player.id);
+                      setFeedback(`${player.name} disponibilizado para empréstimo com opção de retorno.`);
+                    }}
+                    className="px-3 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-xs font-medium rounded-md transition-colors cursor-pointer"
+                  >
+                    Emprestar Atleta
                   </button>
                 )}
 

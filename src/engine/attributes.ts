@@ -1,4 +1,4 @@
-import { FormationId, PlayerAttributes, PositionCode, PositionGroup } from '../types/fm';
+import { FormationId, Player, PlayerAttributes, PlayerPersonality, PositionCode, PositionGroup } from '../types/fm';
 
 export function seededRand(seed: string): () => number {
   let h = 2166136261 >>> 0;
@@ -345,4 +345,81 @@ export function positionFitScore(playerPos: PositionCode, slotPos: PositionCode,
   if ((pg === 'MID' && sg === 'ATT') || (pg === 'ATT' && sg === 'MID')) return 0.72;
   if ((pg === 'DEF' && sg === 'MID') || (pg === 'MID' && sg === 'DEF')) return 0.68;
   return 0.45;
+}
+
+export function getPlayerPersonality(player: Player): PlayerPersonality {
+  if (player.personality) return player.personality;
+  const rng = seededRand(`pers_${player.id}_${player.name}`);
+  const clamp = (v: number) => Math.max(4, Math.min(20, Math.round(v)));
+  const ageExp = Math.min(4, Math.max(0, (player.age - 22) * 0.25));
+  return {
+    ambition: clamp(7 + rng() * 11 + (player.potential - player.overall) * 0.15),
+    professionalism: clamp(8 + rng() * 9 + ageExp * 0.6 + (player.attributes.workRate - 10) * 0.2),
+    loyalty: clamp(6 + rng() * 12 + (player.attributes.teamwork - 10) * 0.2),
+    temperament: clamp(7 + rng() * 11 - (player.attributes.aggression - 11) * 0.25),
+    pressure: clamp(7 + rng() * 10 + (player.attributes.composure - 10) * 0.28 + ageExp * 0.4),
+    consistency: clamp(8 + rng() * 9 + (player.attributes.decisions - 10) * 0.22 + ageExp * 0.3),
+    adaptability: clamp(7 + rng() * 12),
+  };
+}
+
+export function getPersonalityLabel(p: PlayerPersonality): string {
+  if (p.professionalism >= 16 && p.consistency >= 14) return 'Profissional Exemplar';
+  if (p.ambition >= 17 && p.pressure >= 14) return 'Muito Ambicioso';
+  if (p.loyalty >= 17) return 'Leal ao Clube';
+  if (p.pressure >= 17 && p.consistency >= 14) return 'Frio em Decisões';
+  if (p.temperament <= 7) return 'Temperamento Forte';
+  if (p.ambition >= 16) return 'Ambicioso';
+  if (p.professionalism >= 15) return 'Dedicado';
+  return 'Equilibrado';
+}
+
+export interface ScoutEstimate {
+  exact: boolean;
+  confidence: number; // 0..100
+  ovrLabel: string;
+  potLabel: string;
+  minOvr: number;
+  maxOvr: number;
+  minPot: number;
+  maxPot: number;
+}
+
+export function getScoutEstimate(
+  player: Player,
+  isScouted: boolean,
+  chiefScoutRating = 11,
+  isOwnPlayer = false
+): ScoutEstimate {
+  if (isOwnPlayer || isScouted) {
+    return {
+      exact: true,
+      confidence: 100,
+      ovrLabel: String(player.overall),
+      potLabel: String(player.potential),
+      minOvr: player.overall,
+      maxOvr: player.overall,
+      minPot: player.potential,
+      maxPot: player.potential,
+    };
+  }
+  const rng = seededRand(`scout_${player.id}_${Math.floor(chiefScoutRating / 2)}`);
+  const spread = chiefScoutRating >= 17 ? 2 : chiefScoutRating >= 13 ? 4 : chiefScoutRating >= 9 ? 6 : 8;
+  const ovrShift = Math.round((rng() - 0.5) * spread);
+  const potShift = Math.round((rng() - 0.5) * (spread + 3));
+  const minOvr = Math.max(40, Math.min(97, player.overall + ovrShift - Math.ceil(spread / 2)));
+  const maxOvr = Math.max(minOvr, Math.min(99, player.overall + ovrShift + Math.ceil(spread / 2)));
+  const minPot = Math.max(minOvr, Math.min(97, player.potential + potShift - Math.ceil((spread + 2) / 2)));
+  const maxPot = Math.max(minPot, Math.min(99, player.potential + potShift + Math.ceil((spread + 2) / 2)));
+  const confidence = Math.max(25, Math.min(82, 35 + chiefScoutRating * 2.6));
+  return {
+    exact: false,
+    confidence: Math.round(confidence),
+    ovrLabel: `${minOvr}–${maxOvr}`,
+    potLabel: `${minPot}–${maxPot}`,
+    minOvr,
+    maxOvr,
+    minPot,
+    maxPot,
+  };
 }

@@ -12,6 +12,7 @@ import {
   NATION_BY_CODE,
   calculateNationalStandings,
   ensureInternationalState,
+  ensureU20Squads,
   getEligiblePlayersForNation,
   getPlayerEligibleNationCode,
 } from '../engine/international';
@@ -80,6 +81,7 @@ export const NationalTeamsView: React.FC<NationalTeamsViewProps> = ({
   onSelectPlayer,
 }) => {
   const intl = ensureInternationalState(state);
+  ensureU20Squads(state);
   const userNation = intl.userNationCode ? intl.teams[intl.userNationCode] : null;
   const userClub = state.clubs[state.manager.clubId];
   const isUnemployed = Boolean(state.jobMarket?.isUnemployed);
@@ -585,6 +587,66 @@ export const NationalTeamsView: React.FC<NationalTeamsViewProps> = ({
                   </div>
                 </section>
               </div>
+
+              {/* Seleção de Base (Sub-20) */}
+              {userNation.u20SquadIds && userNation.u20SquadIds.length > 0 && (
+                <section className="bg-[#0e1625] border border-slate-800 rounded-lg p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-white">
+                        Seleção Sub-20 — {userNation.name}
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Comissão própria: {userNation.youthCoachName || `Sub-20 (${userNation.name})`} · {userNation.u20SquadIds.length} convocados (atletas reais ≤ 20 anos)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {userNation.u20SquadIds
+                      .map((id) => state.players[id] || state.youthPlayers?.[id])
+                      .filter((p): p is Player => Boolean(p))
+                      .slice(0, 12)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          onClick={() => onSelectPlayer(p)}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0b1220] hover:bg-[#152238] border border-slate-800 text-left cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-white truncate">{p.name}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {p.position} · {p.age}a · POT {p.potential}
+                            </div>
+                          </div>
+                          <span className={`font-mono-num text-xs font-bold ${getOverallColorClass(p.overall)}`}>
+                            {p.overall}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                  {intl.u20Results && intl.u20Results.length > 0 && (
+                    <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-400">
+                        Resultados recentes (Amistosos Sub-20)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                        {intl.u20Results.slice(0, 4).map((r) => (
+                          <div
+                            key={r.id}
+                            className="px-3 py-1.5 rounded bg-[#0b1220] border border-slate-800 flex items-center justify-between gap-2 font-mono-num"
+                          >
+                            <span className="text-slate-300">{r.homeCode}</span>
+                            <span className="text-emerald-400 font-bold">
+                              {r.homeGoals} × {r.awayGoals}
+                            </span>
+                            <span className="text-slate-300">{r.awayCode}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
             </div>
           )}
         </>

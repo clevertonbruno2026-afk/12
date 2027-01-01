@@ -457,7 +457,7 @@ export const EXTRA_BRAZILIAN_CLUBS: ExtraClubSeed[] = [
     secondaryColor: '#ffffff',
     accentColor: '#10b981',
     reputation: 70,
-    transferBudget: 8_000_000,
+    transferBudget: 6_000_000,
     wageBudget: 460_000,
     balance: 22_000_000,
     objective: 'Voltar à Série A e brigar pelo Paranaense',

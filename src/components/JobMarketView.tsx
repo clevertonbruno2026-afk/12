@@ -6,6 +6,7 @@ import {
   getBoardStatusLabel,
   getDifficultyMeta,
   getGameDifficulty,
+  getManagerLicense,
 } from '../engine/jobMarket';
 import { getCompetitionShortName } from '../engine/season';
 import { formatDatePt, formatMoney } from '../engine/attributes';
@@ -61,6 +62,7 @@ export const JobMarketView: React.FC<JobMarketViewProps> = ({
   const currentClub = state.clubs[state.manager.clubId];
   const currentDifficulty = getGameDifficulty(state);
   const diffMeta = getDifficultyMeta(currentDifficulty);
+  const license = getManagerLicense(state);
   const [tab, setTab] = useState<JobTab>('vagas');
   const [vacFilter, setVacFilter] = useState<VacFilter>('todas');
   const [confirmResign, setConfirmResign] = useState(false);
@@ -173,6 +175,10 @@ export const JobMarketView: React.FC<JobMarketViewProps> = ({
                   <span className="font-mono-num">{formatMoney(jm.userSalary)}/sem</span>
                   <span>·</span>
                   <span className="font-mono-num">Reputação {state.manager.reputation}</span>
+                  <span>·</span>
+                  <span className="text-sky-300 font-medium" title={license.nextLabel ? `Próxima: ${license.nextLabel}` : 'Nível máximo'}>
+                    {license.label}
+                  </span>
                 </div>
               </div>
             </div>

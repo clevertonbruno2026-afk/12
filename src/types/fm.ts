@@ -235,6 +235,25 @@ export interface PlayerSeasonStats {
   ratingCount: number;
 }
 
+export interface PlayerPersonality {
+  ambition: number; // 1-20
+  professionalism: number; // 1-20
+  loyalty: number; // 1-20
+  temperament: number; // 1-20
+  pressure: number; // 1-20
+  consistency: number; // 1-20
+  adaptability: number; // 1-20
+}
+
+export interface PlayerLoanInfo {
+  fromClubId: string;
+  untilSeasonYear: number;
+  fee: number;
+  wageShare: number; // 0..1 paid by borrowing club
+  buyOptionFee?: number;
+  buyObligation?: boolean;
+}
+
 export interface Player {
   id: string;
   clubId: string; // 'free_agent' for free agents
@@ -263,6 +282,14 @@ export interface Player {
   stats: PlayerSeasonStats;
   form: number[]; // last 5 match ratings
   calledUpFor?: string; // nation name when away on international duty
+  personality?: PlayerPersonality;
+  loan?: PlayerLoanInfo;
+  pendingRegistration?: boolean;
+  pendingRegistrationReason?: string;
+  playingTimePromise?: 'titular' | 'rodizio' | 'reserva';
+  careerApps?: number;
+  careerGoals?: number;
+  careerAssists?: number;
 }
 
 export interface Club {
@@ -291,6 +318,8 @@ export interface Club {
   defaultFormation: FormationId;
   boardConfidence: number; // 0-100
   fanConfidence: number; // 0-100
+  debtBalance?: number;
+  monthlyLoanPayment?: number;
 }
 
 export interface League {
@@ -514,6 +543,10 @@ export interface FinancialMonth {
   sponsors: number;
   wages: number;
   transfers: number;
+  merchandising?: number;
+  prizeMoney?: number;
+  travel?: number;
+  debtService?: number;
 }
 
 export interface ScoutAssignment {
@@ -562,8 +595,10 @@ export interface NationalTeam {
   secondaryColor: string;
   fifaPoints: number;
   coachName: string;
+  youthCoachName?: string;
   formation: FormationId;
   squadIds: string[]; // 23 called-up player IDs from state.players
+  u20SquadIds?: string[]; // Up to 18 real U-20 player IDs
   startingXI: string[]; // 11 player IDs
 }
 
@@ -594,6 +629,16 @@ export interface NationalJobVacancy {
   decisionDate?: string;
 }
 
+export interface U20MatchResult {
+  id: string;
+  date: string;
+  homeCode: string;
+  awayCode: string;
+  homeGoals: number;
+  awayGoals: number;
+  label: string;
+}
+
 export interface InternationalState {
   teams: Record<string, NationalTeam>;
   fixtures: NationalFixture[];
@@ -605,6 +650,7 @@ export interface InternationalState {
   vacancies?: NationalJobVacancy[]; // open national team jobs (FM style)
   champions: { year: number; competition: NationalCompId; nationCode: string }[];
   pendingCallUpsForClub: string[]; // user's club player IDs currently called up
+  u20Results?: U20MatchResult[];
 }
 
 export type GameDifficulty = 'equilibrado' | 'realista_fm' | 'hardcore';
@@ -722,6 +768,22 @@ export interface SaveState {
   difficulty?: GameDifficulty;
   currency?: CurrencyCode;
   lastSponsorNegotiationDate?: string;
+  timeline?: TimelineEvent[];
+  delegations?: StaffDelegations;
+}
+
+export interface StaffDelegations {
+  autoRenewYouth?: boolean;
+  autoTrainingRecovery?: boolean;
+  autoKeepScoutsActive?: boolean;
+}
+
+export interface TimelineEvent {
+  id: string;
+  date: string;
+  category: 'mercado' | 'emprestimo' | 'medico' | 'base' | 'diretoria' | 'selecao' | 'titulo' | 'carreira';
+  title: string;
+  detail: string;
 }
 
 export type StaffRole =

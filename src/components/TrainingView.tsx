@@ -327,7 +327,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                   Departamento Médico & Risco de Fadiga
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Acelere recuperações com fisioterapia intensiva ou libere atletas no sacrifício para decisões importantes.
+                  O Departamento Médico controla automaticamente o retorno de atletas lesionados; fisioterapia intensiva acelera a reabilitação.
                 </p>
               </div>
               <div className="flex items-center gap-4 text-xs">
@@ -385,14 +385,9 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                               ? 'Fisio intensiva aplicada'
                               : `Fisio Intensiva (-35% dias · ${formatMoney(physioCost)})`}
                           </button>
-                          {p.injuryDays <= 7 && (
-                            <button
-                              onClick={() => onMedicalAction(p.id, 'injection')}
-                              className="px-3 py-1.5 rounded text-[11px] font-semibold bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-300 cursor-pointer transition-colors"
-                            >
-                              Infiltração (Liberar já / -15% cond.)
-                            </button>
-                          )}
+                          <span className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-slate-800/80 text-slate-300 border border-slate-700/70">
+                            Alta automática pelo DM em {p.injuryDays} dia(s)
+                          </span>
                         </div>
                       )}
                     </div>

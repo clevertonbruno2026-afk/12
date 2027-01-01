@@ -16,11 +16,12 @@ import {
   StandingRow,
   StateCompId,
   TacticsConfig,
+  TimelineEvent,
 } from '../types/fm';
-import { clamp, estimateMarketValue, estimateWeeklySalary, FORMATIONS, formatMoney, generateAttributes, positionFitScore } from './attributes';
-import { advanceInternationalDay, advanceInternationalSeason, ensureInternationalState } from './international';
+import { clamp, estimateMarketValue, estimateWeeklySalary, FORMATIONS, formatMoney, generateAttributes, getPlayerPersonality, getScoutEstimate, positionFitScore } from './attributes';
+import { advanceInternationalDay, advanceInternationalSeason, ensureInternationalState, ensureU20Squads } from './international';
 import { advanceJobMarketDay, ensureJobMarketState } from './jobMarket';
-import { getStaffBonuses } from './staff';
+import { getStaffBonuses, getStaffRecommendations } from './staff';
 
 const SAVE_KEY = 'pro_manager_27_save_v5';
 
@@ -318,6 +319,14 @@ export function saveGameState(state: SaveState): void {
         p.condition,
         p.sharpness,
       ];
+      const hasMeta =
+        !!p.loan ||
+        !!p.pendingRegistration ||
+        !!p.pendingRegistrationReason ||
+        !!p.playingTimePromise ||
+        (p.careerApps || 0) > 0 ||
+        (p.careerGoals || 0) > 0 ||
+        (p.careerAssists || 0) > 0;
       const hasTail =
         p.injuryDays !== 0 ||
         !!p.injuryName ||
@@ -326,13 +335,14 @@ export function saveGameState(state: SaveState): void {
         !!p.isYouth ||
         (p.individualFocus && p.individualFocus !== 'nenhum') ||
         hasStats ||
-        p.form.length > 0;
+        p.form.length > 0 ||
+        hasMeta;
       if (hasTail) {
         row.push(
           p.injuryDays,
           p.injuryName ? intern(p.injuryName) : -1,
           p.suspendedMatches,
-          (p.transferListed ? 1 : 0) | (p.isYouth ? 2 : 0),
+          (p.transferListed ? 1 : 0) | (p.isYouth ? 2 : 0) | (p.pendingRegistration ? 4 : 0),
           intern(p.individualFocus || 'nenhum'),
           hasStats
             ? [
@@ -351,6 +361,16 @@ export function saveGameState(state: SaveState): void {
             : 0,
           p.form.length ? p.form : 0
         );
+        if (hasMeta) {
+          row.push({
+            loan: p.loan,
+            regReason: p.pendingRegistrationReason,
+            promise: p.playingTimePromise,
+            ca: p.careerApps,
+            cg: p.careerGoals,
+            cas: p.careerAssists,
+          });
+        }
       }
       compactPlayers.push(row);
     }
@@ -498,6 +518,15 @@ export function loadGameState(): SaveState | null {
           };
           if (hasTail && val[18] >= 0) p.injuryName = getS(val[18]);
           if ((flags & 2) !== 0) p.isYouth = true;
+          if ((flags & 4) !== 0) p.pendingRegistration = true;
+          if (hasTail && val[24] && typeof val[24] === 'object') {
+            if (val[24].loan) p.loan = val[24].loan;
+            if (val[24].regReason) p.pendingRegistrationReason = val[24].regReason;
+            if (val[24].promise) p.playingTimePromise = val[24].promise;
+            if (val[24].ca) p.careerApps = val[24].ca;
+            if (val[24].cg) p.careerGoals = val[24].cg;
+            if (val[24].cas) p.careerAssists = val[24].cas;
+          }
           decodedPlayers[id] = p;
         }
       }
@@ -546,6 +575,7 @@ export function loadGameState(): SaveState | null {
         });
       }
       ensureJobMarketState(loaded);
+      ensureU20Squads(loaded);
       return loaded;
     }
 
@@ -666,6 +696,23 @@ export function clearGameState(): void {
   }
 }
 
+export function logTimelineEvent(
+  state: SaveState,
+  category: TimelineEvent['category'],
+  title: string,
+  detail: string
+): void {
+  if (!state.timeline) state.timeline = [];
+  state.timeline.unshift({
+    id: `tl_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+    date: state.currentDate,
+    category,
+    title,
+    detail,
+  });
+  if (state.timeline.length > 80) state.timeline.length = 80;
+}
+
 export function addDays(isoDate: string, days: number): string {
   const d = new Date(isoDate + 'T12:00:00');
   d.setDate(d.getDate() + days);
@@ -678,7 +725,7 @@ export function pickBestLineup(
   players: Record<string, Player>
 ): { startingXI: string[]; bench: string[] } {
   const squad = Object.values(players).filter(
-    (p) => p.clubId === clubId && p.injuryDays <= 0 && p.suspendedMatches <= 0
+    (p) => p.clubId === clubId && p.injuryDays <= 0 && p.suspendedMatches <= 0 && !p.pendingRegistration
   );
   const allClub = Object.values(players).filter((p) => p.clubId === clubId);
   const pool = squad.length >= 11 ? squad : allClub;
@@ -713,6 +760,44 @@ export function pickBestLineup(
     .map((p) => p.id);
 
   return { startingXI, bench };
+}
+
+/**
+ * Ensures a club's lineup contains only players who currently belong to the club
+ * and (when autoReplaceUnavailable is true) are fit & unsuspended.
+ */
+export function ensureValidClubLineup(
+  clubId: string,
+  state: SaveState,
+  autoReplaceUnavailable = true
+): TacticsConfig | undefined {
+  const tac = state.tactics[clubId];
+  const club = state.clubs[clubId];
+  if (!tac || !club) return tac;
+
+  const isInvalid = (id: string) => {
+    const p = state.players[id];
+    if (!p || p.clubId !== clubId) return true;
+    if (autoReplaceUnavailable && (p.injuryDays > 0 || p.suspendedMatches > 0 || p.pendingRegistration)) return true;
+    return false;
+  };
+
+  const hasInvalidXI = tac.startingXI.length < 11 || tac.startingXI.some(isInvalid);
+  const xiSetCurrent = new Set(tac.startingXI);
+  const hasInvalidBench = tac.bench.some((id) => isInvalid(id) || xiSetCurrent.has(id));
+  if (hasInvalidXI || hasInvalidBench) {
+    const picked = pickBestLineup(clubId, tac.formation, state.players);
+    if (hasInvalidXI) tac.startingXI = picked.startingXI;
+    const xiSet = new Set(tac.startingXI);
+    if (hasInvalidXI || hasInvalidBench) {
+      tac.bench = picked.bench.filter((id) => !xiSet.has(id)).slice(0, 7);
+    }
+    if (!tac.startingXI.includes(tac.captainId)) tac.captainId = tac.startingXI[0] || '';
+    if (!tac.startingXI.includes(tac.penaltyTakerId)) tac.penaltyTakerId = tac.startingXI[0] || '';
+    if (!tac.startingXI.includes(tac.freeKickTakerId)) tac.freeKickTakerId = tac.startingXI[0] || '';
+    if (!tac.startingXI.includes(tac.cornerTakerId)) tac.cornerTakerId = tac.startingXI[0] || '';
+  }
+  return tac;
 }
 
 export function generateDefaultTactics(
@@ -2324,6 +2409,11 @@ export function simulateQuickMatch(
   events: MatchEvent[];
   motmPlayerId?: string;
 } {
+  // Keep AI club lineups free of injured, suspended or transferred-out players
+  const userClubId = state.manager.clubId;
+  if (fixture.homeClubId !== userClubId) ensureValidClubLineup(fixture.homeClubId, state, true);
+  if (fixture.awayClubId !== userClubId) ensureValidClubLineup(fixture.awayClubId, state, true);
+
   const hs = getTeamStrength(fixture.homeClubId, state);
   const as = getTeamStrength(fixture.awayClubId, state);
 
@@ -2338,10 +2428,10 @@ export function simulateQuickMatch(
 
   const homeSquad = (state.tactics[fixture.homeClubId]?.startingXI || [])
     .map((id) => state.players[id])
-    .filter(Boolean);
+    .filter((p): p is Player => Boolean(p && p.clubId === fixture.homeClubId));
   const awaySquad = (state.tactics[fixture.awayClubId]?.startingXI || [])
     .map((id) => state.players[id])
-    .filter(Boolean);
+    .filter((p): p is Player => Boolean(p && p.clubId === fixture.awayClubId));
 
   const pickScorer = (squad: Player[]): Player | undefined => {
     if (!squad.length) return undefined;
@@ -2433,8 +2523,10 @@ export function simulateQuickMatch(
       p.stats.starts++;
       p.stats.minutes += 90;
       if (ga === 0 && p.position === 'GOL') p.stats.cleanSheets++;
+      const pers = getPlayerPersonality(p);
+      const ratingSpread = clamp(1.4 + (12 - pers.consistency) * 0.045, 0.95, 1.85);
       const baseRating = gf > ga ? 7.2 : gf === ga ? 6.7 : 6.2;
-      const rating = Math.round(clamp((baseRating + (Math.random() - 0.35) * 1.4) * 10, 52, 96)) / 10;
+      const rating = Math.round(clamp((baseRating + (Math.random() - 0.35) * ratingSpread) * 10, 52, 96)) / 10;
       if (rating > bestMotmRating) {
         bestMotmRating = rating;
         bestMotmId = p.id;
@@ -2444,8 +2536,10 @@ export function simulateQuickMatch(
       p.form = [...p.form.slice(-4), rating];
       p.condition = Math.round(clamp(p.condition - (6 + Math.random() * 5), 62, 100));
 
-      // Realistic cards & official match suspensions
-      if (isOfficial && Math.random() < 0.12) {
+      // Realistic cards & official match suspensions influenced by temperament
+      const yellowMult = pers.temperament <= 8 ? 1.38 : pers.temperament >= 16 ? 0.72 : 1.0;
+      const redMult = pers.temperament <= 8 ? 1.6 : pers.temperament >= 16 ? 0.6 : 1.0;
+      if (isOfficial && Math.random() < 0.12 * yellowMult) {
         p.stats.yellowCards += 1;
         if (p.stats.yellowCards % 3 === 0) {
           p.suspendedMatches += 1;
@@ -2460,7 +2554,7 @@ export function simulateQuickMatch(
             text: `Cartão amarelo para ${p.name} (${state.clubs[clubId]?.shortName}).`,
           });
         }
-      } else if (isOfficial && Math.random() < 0.008) {
+      } else if (isOfficial && Math.random() < 0.008 * redMult) {
         p.stats.redCards += 1;
         p.suspendedMatches += 1;
         if (includeEvents) {
@@ -3227,9 +3321,82 @@ export function startNextSeason(state: SaveState): {
     }
   }
 
-  // Age players & reset season stats
+  // Evolve AI club reputations and transfer budgets from previous season performance & division moves
+  const leagueCounts: Record<string, number> = {};
+  Object.values(seasonClubRecords).forEach((rec) => {
+    leagueCounts[rec.leagueId] = (leagueCounts[rec.leagueId] || 0) + 1;
+  });
+  Object.values(state.clubs).forEach((club) => {
+    if (club.id === userClubId) return;
+    const rec = seasonClubRecords[club.id];
+    const promoted = rec && club.leagueId !== rec.leagueId && (
+      (rec.leagueId === 'serie_b' && club.leagueId === 'brasileirao') ||
+      (rec.leagueId === 'serie_c' && club.leagueId === 'serie_b') ||
+      (rec.leagueId === 'serie_d' && club.leagueId === 'serie_c') ||
+      (rec.leagueId === 'championship' && club.leagueId === 'premier_league') ||
+      (rec.leagueId === 'league_one' && club.leagueId === 'championship') ||
+      (rec.leagueId === 'league_two' && club.leagueId === 'league_one') ||
+      (rec.leagueId === 'laliga2' && club.leagueId === 'laliga') ||
+      (rec.leagueId === 'serie_b_ita' && club.leagueId === 'serie_a_ita') ||
+      (rec.leagueId === 'bundesliga2' && club.leagueId === 'bundesliga') ||
+      (rec.leagueId === 'ligue2' && club.leagueId === 'ligue1') ||
+      (rec.leagueId === 'argentina_nacional' && club.leagueId === 'argentina_primera') ||
+      (rec.leagueId === 'paraguay_intermedia' && club.leagueId === 'paraguay_primera') ||
+      (rec.leagueId === 'uruguay_segunda' && club.leagueId === 'uruguay_primera')
+    );
+    const relegated = rec && club.leagueId !== rec.leagueId && !promoted;
+    const isChamp = rec && rec.position === 1 && rec.played >= 10;
+    const totalTeams = rec ? leagueCounts[rec.leagueId] || 20 : 20;
+
+    let repDelta = 0;
+    let budgetFactor = 1.0;
+    if (isChamp) {
+      repDelta += 2;
+      budgetFactor *= 1.16;
+    } else if (rec && rec.played >= 10 && rec.position <= Math.max(4, Math.round(totalTeams * 0.22))) {
+      repDelta += 1;
+      budgetFactor *= 1.08;
+    } else if (rec && rec.played >= 10 && rec.position > Math.round(totalTeams * 0.8)) {
+      repDelta -= 1;
+      budgetFactor *= 0.9;
+    }
+    if (promoted) {
+      repDelta += 2;
+      budgetFactor *= 1.2;
+    } else if (relegated) {
+      repDelta -= 2;
+      budgetFactor *= 0.82;
+    }
+    if (repDelta !== 0) {
+      club.reputation = clamp(club.reputation + repDelta, 28, 98);
+    }
+    if (budgetFactor !== 1.0) {
+      club.transferBudget = Math.max(0, Math.round((club.transferBudget * budgetFactor) / 50_000) * 50_000);
+    }
+  });
+
+  // Age players, process realistic veteran retirements (36+), and reset season stats
+  const squadCountByClub = new Map<string, number>();
+  Object.values(state.players).forEach((p) => {
+    if (p.clubId !== 'free_agent') {
+      squadCountByClub.set(p.clubId, (squadCountByClub.get(p.clubId) || 0) + 1);
+    }
+  });
+  const retiredUserNames: string[] = [];
+  const expiredUserNames: string[] = [];
+
   Object.values(state.players).forEach((p) => {
     p.age += 1;
+    const clubCount = squadCountByClub.get(p.clubId) || 0;
+    const retireChance =
+      p.age >= 40 ? 0.85 : p.age === 39 ? 0.55 : p.age === 38 ? 0.35 : p.age === 37 ? 0.2 : p.age === 36 ? 0.1 : 0;
+    if (p.clubId !== 'free_agent' && retireChance > 0 && clubCount > 16 && Math.random() < retireChance) {
+      if (p.clubId === userClubId) retiredUserNames.push(`${p.name} (${p.age} anos, ${p.position})`);
+      squadCountByClub.set(p.clubId, clubCount - 1);
+      delete state.players[p.id];
+      return;
+    }
+
     if (p.age <= 22 && p.overall < p.potential) {
       p.overall = Math.min(p.potential, p.overall + 1);
     } else if (p.age >= 34 && Math.random() < 0.45) {
@@ -3244,6 +3411,25 @@ export function startNextSeason(state: SaveState): {
     p.calledUpFor = undefined;
     if (p.clubId !== userClubId && p.clubId !== 'free_agent' && p.contractUntil <= state.seasonYear) {
       p.contractUntil = newYear + 2;
+    } else if (
+      p.clubId === userClubId &&
+      !p.loan &&
+      p.contractUntil <= oldYear &&
+      (squadCountByClub.get(userClubId) || 0) > 12
+    ) {
+      expiredUserNames.push(`${p.name} (${p.position}, ${p.age} anos, OVR ${p.overall})`);
+      squadCountByClub.set(userClubId, (squadCountByClub.get(userClubId) || 1) - 1);
+      p.clubId = 'free_agent';
+      p.transferListed = false;
+      p.playingTimePromise = undefined;
+      p.pendingRegistration = false;
+      p.pendingRegistrationReason = undefined;
+      p.morale = Math.min(65, Math.max(45, p.morale));
+    }
+    if (p.stats.apps > 0) {
+      p.careerApps = (p.careerApps || 0) + p.stats.apps;
+      p.careerGoals = (p.careerGoals || 0) + p.stats.goals;
+      p.careerAssists = (p.careerAssists || 0) + p.stats.assists;
     }
     p.stats = {
       apps: 0,
@@ -3260,6 +3446,89 @@ export function startNextSeason(state: SaveState): {
     };
     p.form = [];
   });
+
+  // Return loaned players whose loan spell ends with the new season
+  const returnedInNames: string[] = [];
+  const returnedOutNames: string[] = [];
+  Object.values(state.players).forEach((p) => {
+    if (p.loan && p.loan.untilSeasonYear <= newYear) {
+      const parentClub = state.clubs[p.loan.fromClubId];
+      const currentClubId = p.clubId;
+      if (parentClub) {
+        if (parentClub.id === userClubId) {
+          returnedInNames.push(`${p.name} (${p.position}, volta de ${state.clubs[currentClubId]?.shortName || currentClubId})`);
+        } else if (currentClubId === userClubId) {
+          returnedOutNames.push(`${p.name} (${p.position}, retorna ao ${parentClub.shortName})`);
+        }
+        p.clubId = parentClub.id;
+        p.morale = Math.max(60, p.morale);
+      }
+      delete p.loan;
+    }
+  });
+
+  // Refresh lineups cleanly after retirements & loan returns
+  Object.keys(state.clubs).forEach((cid) => ensureValidClubLineup(cid, state, true));
+  if (retiredUserNames.length > 0) {
+    state.inbox.unshift({
+      id: `msg_retire_${newYear}`,
+      date: `${newYear}-01-01`,
+      from: 'Departamento de Futebol',
+      role: 'Elenco',
+      subject: `Aposentadoria(s) ao fim da temporada ${oldYear}`,
+      body: `Os seguintes atletas anunciaram aposentadoria do futebol profissional:\n\n${retiredUserNames
+        .map((n) => `• ${n}`)
+        .join('\n')}\n\nAgradecemos pelos serviços prestados ao clube.`,
+      category: 'diretoria',
+      read: false,
+    });
+    logTimelineEvent(
+      state,
+      'carreira',
+      `Aposentadoria(s) (${oldYear})`,
+      retiredUserNames.join(', ')
+    );
+  }
+  if (expiredUserNames.length > 0) {
+    state.inbox.unshift({
+      id: `msg_expired_${newYear}`,
+      date: `${newYear}-01-01`,
+      from: 'Departamento Jurídico',
+      role: 'Contratos',
+      subject: `Saída(s) por fim de contrato (${oldYear})`,
+      body: `Os seguintes atletas não tiveram o vínculo renovado e deixaram o clube sem custos para o mercado livre:\n\n${expiredUserNames
+        .map((n) => `• ${n}`)
+        .join('\n')}`,
+      category: 'contrato',
+      read: false,
+      important: true,
+    });
+    logTimelineEvent(
+      state,
+      'mercado',
+      `Fim de contrato (${oldYear})`,
+      expiredUserNames.join(', ')
+    );
+  }
+  if (returnedInNames.length > 0 || returnedOutNames.length > 0) {
+    const parts: string[] = [];
+    if (returnedInNames.length > 0) {
+      parts.push(`Retornaram ao clube:\n${returnedInNames.map((n) => `• ${n}`).join('\n')}`);
+    }
+    if (returnedOutNames.length > 0) {
+      parts.push(`Encerraram empréstimo e saíram:\n${returnedOutNames.map((n) => `• ${n}`).join('\n')}`);
+    }
+    state.inbox.unshift({
+      id: `msg_loans_${newYear}`,
+      date: `${newYear}-01-01`,
+      from: 'Diretoria de Futebol',
+      role: 'Contratos & Empréstimos',
+      subject: `Movimentação de empréstimos — Temporada ${newYear}`,
+      body: parts.join('\n\n'),
+      category: 'transferencia',
+      read: false,
+    });
+  }
 
   // Advance season year & regenerate full calendar
   state.seasonYear = newYear;
@@ -3533,10 +3802,18 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
       else if (pl.individualFocus === 'goleiro') { bump('reflexes'); bump('handling'); }
     };
 
+    const facilityMult = 0.8 + (userClub.reputation / 100) * 0.4;
+
     squad.forEach((p) => {
+      const pers = getPlayerPersonality(p);
       if (p.age <= 25 && p.overall < p.potential && p.injuryDays === 0) {
+        const ageMult = p.age <= 19 ? 1.25 : p.age <= 21 ? 1.1 : p.age <= 23 ? 0.9 : 0.62;
+        const profMult = 0.72 + (pers.professionalism - 4) * 0.036;
+        const moraleMult = 0.72 + (p.morale / 100) * 0.48;
+        const condMult = p.condition < 65 ? 0.55 : p.condition < 78 ? 0.85 : 1.0;
         const indivBoost = p.individualFocus && p.individualFocus !== 'nenhum' ? 0.04 : 0;
-        const chance = intensityChance + focusBoost(p) + indivBoost;
+        const rawChance = (intensityChance + focusBoost(p) + indivBoost) * ageMult * profMult * moraleMult * condMult * facilityMult;
+        const chance = clamp(rawChance, 0.02, 0.45);
         if (Math.random() < chance) {
           p.overall = Math.min(p.potential, p.overall + 1);
           p.marketValue = estimateMarketValue(p.overall, p.age, p.position);
@@ -3544,7 +3821,9 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
           applyFocusBoost(p);
         }
       }
-      if (p.injuryDays === 0 && Math.random() < injuryChance) {
+      const fatigueInjMult = p.condition < 60 ? 2.6 : p.condition < 72 ? 1.75 : 1.0;
+      const profInjMult = pers.professionalism >= 15 ? 0.82 : pers.professionalism <= 8 ? 1.22 : 1.0;
+      if (p.injuryDays === 0 && Math.random() < injuryChance * fatigueInjMult * profInjMult) {
         const days = 5 + Math.floor(Math.random() * 14);
         const injNames = ['Estiramento muscular leve', 'Contratura na panturrilha', 'Entorse leve no tornozelo', 'Desgaste muscular'];
         p.injuryDays = days;
@@ -3555,20 +3834,31 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
           from: 'Departamento Médico',
           role: 'Médico do Clube',
           subject: `Lesão no treino: ${p.name}`,
-          body: `Durante a sessão de treinamento (${state.training.intensity}), ${p.name} sofreu ${p.injuryName.toLowerCase()} e deve ficar fora por aproximadamente ${days} dias.`,
+          body: `Durante a sessão de treinamento (${state.training.intensity}), ${p.name} sofreu ${p.injuryName.toLowerCase()} e deve ficar fora por aproximadamente ${days} dias.${p.condition < 72 ? '\n\nObservação médica: a baixa condição física aumentou o risco muscular.' : ''}`,
           category: 'lesao',
           read: false,
           important: true,
         });
+        if (days >= 12) {
+          logTimelineEvent(
+            state,
+            'carreira',
+            `Lesão no treino: ${p.name}`,
+            `${p.injuryName} — previsão de ${days} dias fora.`
+          );
+        }
         messagesAdded++;
       }
     });
 
-    // Weekly youth academy progression
+    // Weekly youth academy progression (factors professionalism & club infrastructure)
     Object.values(state.youthPlayers).forEach((yp) => {
       if (yp.clubId && yp.clubId !== userClubId) return;
+      const yPers = getPlayerPersonality(yp);
+      const yProfMult = 0.78 + (yPers.professionalism - 4) * 0.032;
       const indivBoost = yp.individualFocus && yp.individualFocus !== 'nenhum' ? 0.06 : 0;
-      if (yp.overall < yp.potential && Math.random() < 0.22 + indivBoost + staffBonus.youthGrowthBonus) {
+      const youthChance = clamp((0.2 + indivBoost + staffBonus.youthGrowthBonus) * yProfMult * facilityMult, 0.05, 0.52);
+      if (yp.overall < yp.potential && Math.random() < youthChance) {
         yp.overall = Math.min(yp.potential, yp.overall + 1);
         yp.marketValue = estimateMarketValue(yp.overall, yp.age, yp.position);
         yp.attributes = generateAttributes(yp.id, yp.position, yp.overall, yp.age);
@@ -3613,14 +3903,18 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
           sc.discoveredPlayerIds.unshift(fp.id);
         });
         if (found.length > 0) {
+          const chiefScoutRating = state.staff?.members?.chefe_olheiros?.rating ?? 11;
           state.inbox.unshift({
             id: `msg_scout_rep_${sc.id}_${nextDate}`,
             date: nextDate,
             from: sc.scoutName,
             role: 'Olheiro Sênior',
             subject: `Novo relatório: ${sc.label}`,
-            body: `Concluímos nossa missão em ${sc.label} e mapeamos ${found.length} jogadores recomendados:\n\n${found
-              .map((p) => `• ${p.name} (${p.position}, ${p.age} anos, OVR ${p.overall} / POT ${p.potential}) — Valor est. ${formatMoney(p.marketValue)}`)
+            body: `Concluímos nossa missão em ${sc.label} (confiança da avaliação: ${getScoutEstimate(found[0], false, chiefScoutRating).confidence}%) e mapeamos ${found.length} jogadores recomendados:\n\n${found
+              .map((p) => {
+                const est = getScoutEstimate(p, true, chiefScoutRating);
+                return `• ${p.name} (${p.position}, ${p.age} anos, OVR ${est.ovrLabel} / POT ${est.potLabel}) — Valor est. ${formatMoney(p.marketValue)}`;
+              })
               .join('\n')}\n\nConfira a aba Olheiros ou Transferências para abrir negociação.`,
             category: 'olheiro',
             read: false,
@@ -3630,43 +3924,305 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
       }
     });
 
-    // Random AI transfer bid targeting a random eligible player
-    if (Math.random() < 0.16 && squad.length > 14) {
-      const eligible = squad.filter((p) => p.transferListed || p.overall >= 65);
-      const listedFirst = eligible.filter((p) => p.transferListed);
-      const pool = listedFirst.length > 0 && Math.random() < 0.65 ? listedFirst : eligible;
-      const target = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : undefined;
-      const aiClubs = Object.values(state.clubs).filter(
-        (c) => c.id !== userClubId && c.transferBudget > (target?.marketValue || 999_999_999) * 0.8
+    // Weekly personality-driven squad morale & playing-time reaction
+    {
+      const myTac = state.tactics[userClubId];
+      const hasUserPlayed = state.fixtures.some(
+        (f) => f.played && (f.homeClubId === userClubId || f.awayClubId === userClubId)
       );
-      if (target && aiClubs.length > 0) {
-        const buyer = aiClubs[Math.floor(Math.random() * aiClubs.length)];
-        const bidAmount =
-          Math.round((target.marketValue * (target.transferListed ? 0.92 : 1.08 + Math.random() * 0.15)) / 50_000) * 50_000;
+      squad.forEach((p) => {
+        if (p.injuryDays > 0 || p.suspendedMatches > 0 || p.pendingRegistration) return;
+        const isRegular = myTac?.startingXI.includes(p.id) || false;
+        const pers = getPlayerPersonality(p);
+        if (!isRegular && hasUserPlayed) {
+          if (p.playingTimePromise === 'titular' && pers.ambition >= 12) {
+            p.morale = clamp(p.morale - 2, 20, 100);
+          } else if (pers.ambition >= 16 && pers.loyalty <= 10 && p.overall >= 70 && Math.random() < 0.15) {
+            p.morale = clamp(p.morale - 1, 25, 100);
+          }
+        } else if (isRegular && pers.professionalism >= 14 && p.morale < 85 && Math.random() < 0.2) {
+          p.morale = clamp(p.morale + 1, 20, 100);
+        }
+      });
+    }
+
+    // Automated staff delegations (when enabled by user in StaffView)
+    const del = state.delegations;
+    if (del && userClub) {
+      if (del.autoKeepScoutsActive) {
+        state.scouts.forEach((sc) => {
+          if (!sc.active) sc.active = true;
+        });
+      }
+      if (del.autoTrainingRecovery) {
+        const myTac = state.tactics[userClubId];
+        const tiredStarters = (myTac?.startingXI || []).filter((id) => {
+          const pl = state.players[id];
+          return pl && pl.injuryDays <= 0 && pl.condition < 74;
+        }).length;
+        if (tiredStarters >= 3 && state.training.focus !== 'recuperacao') {
+          state.training.focus = 'recuperacao';
+          state.inbox.unshift({
+            id: `msg_del_phys_${nextDate}`,
+            date: nextDate,
+            from: state.staff?.members?.preparador_fisico?.name || 'Preparação Física',
+            role: 'Tarefa Delegada',
+            subject: 'Foco de treino ajustado para Recuperação',
+            body: `Identificamos ${tiredStarters} titulares com condição abaixo de 74%. Conforme sua delegação, ajustamos o treino semanal para Recuperação.`,
+            category: 'diretoria',
+            read: false,
+          });
+          messagesAdded++;
+        }
+      }
+      if (del.autoRenewYouth) {
+        const currentWages = squad.reduce((s, p) => s + p.salary, 0);
+        let headroom = userClub.wageBudget - currentWages;
+        const expiringYouth = squad.filter(
+          (p) => p.age <= 21 && !p.loan && p.contractUntil <= state.seasonYear
+        );
+        expiringYouth.forEach((yp) => {
+          const newSal = Math.round((yp.salary * 1.1) / 500) * 500;
+          const delta = newSal - yp.salary;
+          if (headroom >= delta) {
+            yp.salary = newSal;
+            yp.contractUntil = state.seasonYear + 3;
+            headroom -= delta;
+            logTimelineEvent(
+              state,
+              'base',
+              `Renovação delegada: ${yp.name}`,
+              `Diretor da Base renovou vínculo até ${yp.contractUntil} (${formatMoney(newSal)}/sem).`
+            );
+          }
+        });
+      }
+    }
+
+    // Personality-driven player requests (transfer request or contract renewal demand)
+    {
+      const unhappy = squad.filter((p) => {
+        if (p.injuryDays > 0 || p.pendingRegistration || p.loan) return false;
+        const pers = getPlayerPersonality(p);
+        const alreadyAsked = state.inbox.some((m) => m.id.startsWith(`msg_req_${p.id}_`));
+        if (alreadyAsked) return false;
+        return (p.morale <= 42 && pers.ambition >= 13) || (p.morale <= 35 && pers.loyalty <= 10);
+      });
+      if (unhappy.length > 0 && Math.random() < 0.35) {
+        const p = unhappy[0];
+        p.transferListed = true;
         state.inbox.unshift({
-          id: `msg_bid_${target.id}_${nextDate}`,
+          id: `msg_req_${p.id}_${nextDate}`,
           date: nextDate,
-          from: buyer.name,
-          role: 'Proposta Oficial',
-          subject: `Oferta por ${target.name}: ${formatMoney(bidAmount)}`,
-          body: `O ${buyer.name} enviou uma proposta oficial de ${formatMoney(bidAmount)} para contratar ${target.name} (${target.position}, ${target.age} anos).\n\nValor de mercado estimado: ${formatMoney(target.marketValue)}.\nVocê pode aceitar ou recusar a proposta diretamente abaixo.`,
-          category: 'transferencia',
+          from: p.name,
+          role: 'Pedido do Atleta',
+          subject: `${p.name} pediu para ser negociado`,
+          body: `${p.name} (${p.position}, moral ${p.morale}%) manifestou insatisfação com o momento no clube e solicitou colocação na lista de transferências. Converse com o atleta, prometa minutos ou ouça propostas no mercado.`,
+          category: 'contrato',
           read: false,
-          important: true,
+        });
+        logTimelineEvent(
+          state,
+          'mercado',
+          `Pedido de saída: ${p.name}`,
+          `Atleta solicitou transferência (moral: ${p.morale}%).`
+        );
+        messagesAdded++;
+      }
+
+      // Player-initiated contract renewal demand for expiring regulars / top performers
+      const myTacRenew = state.tactics[userClubId];
+      const renewDemands = squad.filter((p) => {
+        if (p.injuryDays > 0 || p.pendingRegistration || p.loan || p.transferListed) return false;
+        if (p.contractUntil > state.seasonYear || p.morale < 52) return false;
+        const alreadyAsked = state.inbox.some(
+          (m) => m.id.startsWith(`msg_renew_req_${p.id}_`) || (m.action?.type === 'contract_alert' && m.action.playerId === p.id)
+        );
+        if (alreadyAsked) return false;
+        const isStarter = myTacRenew?.startingXI.includes(p.id) || false;
+        const avgR = p.stats.ratingCount > 0 ? p.stats.ratingSum / p.stats.ratingCount : 0;
+        return isStarter || (p.stats.apps >= 5 && avgR >= 6.8) || p.overall >= 72;
+      });
+      if (renewDemands.length > 0 && Math.random() < 0.3) {
+        const p = renewDemands.sort((a, b) => b.overall - a.overall)[0];
+        const pers = getPlayerPersonality(p);
+        const expectedSal = Math.round(
+          (Math.max(p.salary * 1.15, p.salary + 1000) * (1 + Math.max(0, pers.ambition - 12) * 0.03)) / 500
+        ) * 500;
+        state.inbox.unshift({
+          id: `msg_renew_req_${p.id}_${nextDate}`,
+          date: nextDate,
+          from: p.name,
+          role: 'Pedido de Renovação',
+          subject: `${p.name} deseja renovar o contrato`,
+          body: `O representante de ${p.name} (${p.position}, ${p.age} anos, OVR ${p.overall}) entrou em contato informando que o atleta está feliz no clube, mas gostaria de iniciar conversas para estender o vínculo que vence em Jun/${p.contractUntil}.\n\nExpectativa salarial aproximada: ${formatMoney(expectedSal)}/sem.`,
+          category: 'contrato',
+          read: false,
           action: {
-            type: 'incoming_bid',
-            playerId: target.id,
-            fromClubId: buyer.id,
-            amount: bidAmount,
+            type: 'contract_alert',
+            playerId: p.id,
             status: 'pending',
           },
         });
+        logTimelineEvent(
+          state,
+          'carreira',
+          `Pedido de renovação: ${p.name}`,
+          `Atleta solicitou conversa de renovação (contrato até ${p.contractUntil}).`
+        );
         messagesAdded++;
+      }
+    }
+
+    // Realistic AI transfer bid targeting an eligible user player (no duplicates, strict budget & reputation check)
+    if (Math.random() < 0.16 && squad.length > 14) {
+      const pendingPlayerIds = new Set(
+        state.inbox
+          .filter((m) => m.action?.type === 'incoming_bid' && m.action.status === 'pending')
+          .map((m) => (m.action?.type === 'incoming_bid' ? m.action.playerId : ''))
+      );
+      const eligible = squad.filter(
+        (p) => !pendingPlayerIds.has(p.id) && (p.transferListed || p.overall >= 65)
+      );
+      const listedFirst = eligible.filter((p) => p.transferListed);
+      const pool = listedFirst.length > 0 && Math.random() < 0.65 ? listedFirst : eligible;
+      const target = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : undefined;
+      if (target) {
+        const bidAmount =
+          Math.round((target.marketValue * (target.transferListed ? 0.92 : 1.08 + Math.random() * 0.15)) / 50_000) * 50_000;
+        const aiClubs = Object.values(state.clubs).filter((c) => {
+          if (c.id === userClubId) return false;
+          if (c.transferBudget < bidAmount || c.balance < bidAmount * 0.5) return false;
+          const repDiff = Math.abs(c.reputation - userClub.reputation);
+          if (!target.transferListed && repDiff > 20 && c.reputation < userClub.reputation) return false;
+          return target.overall >= c.reputation - 24;
+        });
+        if (aiClubs.length > 0) {
+          const buyer = aiClubs[Math.floor(Math.random() * aiClubs.length)];
+          state.inbox.unshift({
+            id: `msg_bid_${target.id}_${nextDate}`,
+            date: nextDate,
+            from: buyer.name,
+            role: 'Proposta Oficial',
+            subject: `Oferta por ${target.name}: ${formatMoney(bidAmount)}`,
+            body: `O ${buyer.name} enviou uma proposta oficial de ${formatMoney(bidAmount)} para contratar ${target.name} (${target.position}, ${target.age} anos).\n\nValor de mercado estimado: ${formatMoney(target.marketValue)}.\nVocê pode aceitar ou recusar a proposta diretamente abaixo.`,
+            category: 'transferencia',
+            read: false,
+            important: true,
+            action: {
+              type: 'incoming_bid',
+              playerId: target.id,
+              fromClubId: buyer.id,
+              amount: bidAmount,
+              status: 'pending',
+            },
+          });
+          messagesAdded++;
+        }
+      }
+    }
+
+    // Living football ecosystem: 1-2 realistic budget-checked AI-vs-AI transfers every Sunday
+    const aiClubList = Object.values(state.clubs).filter(
+      (c) => c.id !== userClubId && c.transferBudget >= 500_000 && c.balance > 0
+    );
+    if (aiClubList.length >= 2 && Math.random() < 0.7) {
+      const buyer = aiClubList[Math.floor(Math.random() * aiClubList.length)];
+      const buyerPlayers = Object.values(state.players).filter((p) => p.clubId === buyer.id);
+      const posCounts = new Map<string, number>();
+      buyerPlayers.forEach((p) => posCounts.set(p.position, (posCounts.get(p.position) || 0) + 1));
+      const weakestPos = (['GOL', 'ZAG', 'LE', 'LD', 'VOL', 'MC', 'MEI', 'PE', 'PD', 'ATA'] as PositionCode[])
+        .sort((a, b) => (posCounts.get(a) || 0) - (posCounts.get(b) || 0))[0];
+
+      const sellers = Object.values(state.clubs).filter(
+        (c) => c.id !== userClubId && c.id !== buyer.id && c.country === buyer.country
+      );
+      if (sellers.length > 0) {
+        const seller = sellers[Math.floor(Math.random() * sellers.length)];
+        const sellerSquad = Object.values(state.players).filter((p) => p.clubId === seller.id);
+        if (sellerSquad.length >= 18) {
+          const targets = sellerSquad.filter(
+            (p) =>
+              p.injuryDays === 0 &&
+              p.marketValue > 0 &&
+              p.marketValue <= buyer.transferBudget * 0.8 &&
+              (p.position === weakestPos || p.transferListed) &&
+              p.overall >= Math.max(50, buyer.reputation - 18) &&
+              p.overall <= buyer.reputation + 8
+          );
+          if (targets.length > 0) {
+            const p = targets[Math.floor(Math.random() * targets.length)];
+            const fee = Math.round((p.marketValue * (0.9 + Math.random() * 0.2)) / 25_000) * 25_000;
+            if (fee <= buyer.transferBudget && buyer.balance >= fee * 0.5) {
+              buyer.transferBudget -= fee;
+              buyer.balance -= fee;
+              seller.transferBudget += fee;
+              seller.balance += fee;
+              p.clubId = buyer.id;
+              p.transferListed = false;
+              p.contractUntil = state.seasonYear + 2 + (Math.random() < 0.5 ? 1 : 0);
+              ensureValidClubLineup(seller.id, state, true);
+              ensureValidClubLineup(buyer.id, state, true);
+              state.transfers.unshift({
+                id: `tr_ai_${p.id}_${nextDate}`,
+                date: nextDate,
+                playerId: p.id,
+                playerName: p.name,
+                fromClubId: seller.id,
+                toClubId: buyer.id,
+                fee,
+              });
+              if (state.transfers.length > 120) state.transfers = state.transfers.slice(0, 120);
+            }
+          }
+        }
+      }
+    }
+
+    // Weekly AI free-agent signing to keep unattached market alive & realistic
+    const freeAgents = Object.values(state.players).filter((p) => p.clubId === 'free_agent' && p.injuryDays === 0);
+    if (freeAgents.length > 0 && Math.random() < 0.45) {
+      const fa = freeAgents[Math.floor(Math.random() * freeAgents.length)];
+      const suitors = Object.values(state.clubs).filter((c) => {
+        if (c.id === userClubId || c.balance <= 0) return false;
+        const matchCountry = c.country === fa.nationality || fa.overall >= 72;
+        if (!matchCountry) return false;
+        if (fa.overall < Math.max(50, c.reputation - 18) || fa.overall > c.reputation + 8) return false;
+        return true;
+      });
+      if (suitors.length > 0) {
+        const startIdx = Math.floor(Math.random() * suitors.length);
+        for (let attempt = 0; attempt < Math.min(20, suitors.length); attempt++) {
+          const club = suitors[(startIdx + attempt) % suitors.length];
+          const clubSquad = Object.values(state.players).filter((p) => p.clubId === club.id);
+          const curWages = clubSquad.reduce((s, p) => s + p.salary, 0);
+          const canAfford =
+            curWages + fa.salary <= club.wageBudget * 1.15 ||
+            (club.balance >= fa.salary * 104 && curWages <= club.wageBudget * 1.65);
+          if (clubSquad.length < 26 && canAfford) {
+            fa.clubId = club.id;
+            fa.contractUntil = state.seasonYear + 2;
+            fa.morale = 74;
+            fa.transferListed = false;
+            ensureValidClubLineup(club.id, state, true);
+            state.transfers.unshift({
+              id: `tr_fa_${fa.id}_${nextDate}`,
+              date: nextDate,
+              playerId: fa.id,
+              playerName: fa.name,
+              fromClubId: 'free_agent',
+              toClubId: club.id,
+              fee: 0,
+            });
+            if (state.transfers.length > 120) state.transfers = state.transfers.slice(0, 120);
+            break;
+          }
+        }
       }
     }
   }
 
-  // Monthly financial summary on the 1st of the month
+  // Monthly financial summary & contract expiration alerts on the 1st of the month
   if (!isUnemployed && nextDate.endsWith('-01') && userClub) {
     const squad = Object.values(state.players).filter((p) => p.clubId === userClubId);
     const monthlyWages = squad.reduce((s, p) => s + p.salary, 0) * 4;
@@ -3674,10 +4230,19 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
     const tickets = Math.round(userClub.stadiumCapacity * (35 + Math.random() * 14));
     const tv = Math.round(userClub.reputation * 62_000);
     const sponsors = Math.round(userClub.reputation * 50_000);
-    const income = tickets + tv + sponsors;
-    const expenses = monthlyWages + overhead;
-    // Weekly wages are already deducted on Sundays; apply monthly income minus non-wage overhead
-    userClub.balance += income - overhead;
+    const merchandising = Math.round(userClub.reputation * (12_000 + Math.random() * 6_000) * (0.7 + userClub.fanConfidence / 200));
+    const prizeMoney = Math.round(state.fixtures.filter((f) => f.played && f.date.startsWith(state.currentDate.slice(0, 7)) && (f.homeClubId === userClubId || f.awayClubId === userClubId)).length * userClub.reputation * 2_200);
+    const travel = Math.round(userClub.reputation * 6_500);
+    const debtService = userClub.debtBalance && userClub.debtBalance > 0
+      ? Math.min(userClub.debtBalance, userClub.monthlyLoanPayment || Math.round(userClub.debtBalance * 0.04))
+      : 0;
+    if (debtService > 0 && userClub.debtBalance) {
+      userClub.debtBalance = Math.max(0, userClub.debtBalance - debtService);
+    }
+    const income = tickets + tv + sponsors + merchandising + prizeMoney;
+    const expenses = monthlyWages + overhead + travel + debtService;
+    // Weekly wages are already deducted on Sundays; apply monthly net non-wage items
+    userClub.balance += income - overhead - travel - debtService;
 
     const d = new Date(nextDate + 'T12:00:00');
     const label = d.toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }).replace('.', '');
@@ -3690,8 +4255,56 @@ export function advanceOneDay(state: SaveState): { matchToday: Fixture | null; m
       sponsors,
       wages: monthlyWages,
       transfers: 0,
+      merchandising,
+      prizeMoney,
+      travel,
+      debtService,
     });
     if (state.finances.length > 10) state.finances.shift();
+
+    // Alert once per expiring player whose contract ends this season
+    const expiring = squad.filter((p) => p.contractUntil <= state.seasonYear);
+    for (const ep of expiring.slice(0, 3)) {
+      const alreadyAlerted = state.inbox.some(
+        (m) => m.action?.type === 'contract_alert' && m.action.playerId === ep.id
+      );
+      if (!alreadyAlerted) {
+        state.inbox.unshift({
+          id: `msg_contract_${ep.id}_${nextDate}`,
+          date: nextDate,
+          from: 'Departamento Jurídico',
+          role: 'Contratos',
+          subject: `Contrato perto do fim: ${ep.name} (Jun/${ep.contractUntil})`,
+          body: `O vínculo de ${ep.name} (${ep.position}, ${ep.age} anos, OVR ${ep.overall}) vence no fim da temporada ${ep.contractUntil}. Abra o perfil do atleta para negociar a renovação ou colocá-lo no mercado.`,
+          category: 'contrato',
+          read: false,
+          action: {
+            type: 'contract_alert',
+            playerId: ep.id,
+            status: 'pending',
+          },
+        });
+        messagesAdded++;
+      }
+    }
+  }
+
+  // Monthly automated staff department briefing on the 15th
+  if (!isUnemployed && nextDate.endsWith('-15') && userClub) {
+    const recs = getStaffRecommendations(state);
+    if (recs.length > 0) {
+      state.inbox.unshift({
+        id: `msg_staff_brief_${nextDate}`,
+        date: nextDate,
+        from: state.staff?.members?.auxiliar?.name || 'Comissão Técnica',
+        role: 'Relatório dos Departamentos',
+        subject: `Relatório mensal da comissão — ${nextDate}`,
+        body: recs.map((r) => `• ${r.department}: ${r.message}`).join('\n'),
+        category: 'diretoria',
+        read: false,
+      });
+      messagesAdded++;
+    }
   }
 
   // Simulate AI vs AI matches scheduled on or before today

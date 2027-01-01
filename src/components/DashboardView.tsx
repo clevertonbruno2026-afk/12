@@ -20,6 +20,7 @@ interface DashboardViewProps {
   onRespondNationalOffer: (msgId: string, accept: boolean) => void;
   onRespondClubOffer: (msgId: string, accept: boolean) => void;
   onOpenPressConference?: () => void;
+  onOpenPlayer?: (playerId: string) => void;
 }
 
 type InboxFilter = 'todas' | 'nao_lidas' | 'transferencia' | 'imprensa' | 'lesao' | 'olheiro' | 'diretoria' | 'competicao';
@@ -49,6 +50,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onRespondNationalOffer,
   onRespondClubOffer,
   onOpenPressConference,
+  onOpenPlayer,
 }) => {
   const isUnemployed = Boolean(state.jobMarket?.isUnemployed);
   const club = state.clubs[state.manager.clubId];
@@ -540,6 +542,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           </span>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {selectedMsg.action?.type === 'contract_alert' && onOpenPlayer && state.players[selectedMsg.action.playerId] && (
+                    <div className="mt-6 pt-4 border-t border-slate-800">
+                      <button
+                        onClick={() => {
+                          if (selectedMsg.action?.type === 'contract_alert') {
+                            onOpenPlayer(selectedMsg.action.playerId);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+                      >
+                        Abrir Perfil do Atleta
+                      </button>
                     </div>
                   )}
 

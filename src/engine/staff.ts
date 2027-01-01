@@ -231,3 +231,199 @@ export function getStaffBonuses(state: SaveState) {
     youthGrowthBonus: bas >= 16 ? 0.14 : bas >= 12 ? 0.09 : bas >= 8 ? 0.04 : 0,
   };
 }
+
+export interface StaffRecommendation {
+  role: StaffRole;
+  authorName: string;
+  department: string;
+  priority: 'alta' | 'media' | 'info';
+  message: string;
+}
+
+export function getStaffRecommendations(state: SaveState): StaffRecommendation[] {
+  const club = state.clubs[state.manager.clubId];
+  if (!club) return [];
+  const staff = state.staff?.clubId === club.id ? state.staff : undefined;
+  const squad = Object.values(state.players).filter((p) => p.clubId === club.id);
+  const tactics = state.tactics[club.id];
+  const recs: StaffRecommendation[] = [];
+
+  const memberName = (role: StaffRole) =>
+    staff?.members?.[role]?.name || STAFF_ROLE_META[role].shortTitle;
+
+  // Auxiliar Técnico: familiaridade tática e setor mais fraco
+  const fam = tactics?.familiarity ?? 70;
+  if (fam < 78) {
+    recs.push({
+      role: 'auxiliar',
+      authorName: memberName('auxiliar'),
+      department: 'Auxiliar Técnico',
+      priority: 'alta',
+      message: `Familiaridade tática em ${fam}%. Priorize treinos táticos nesta semana para consolidar o esquema ${tactics?.formation || '4-3-3'}.`,
+    });
+  } else {
+    recs.push({
+      role: 'auxiliar',
+      authorName: memberName('auxiliar'),
+      department: 'Auxiliar Técnico',
+      priority: 'info',
+      message: `Equipe bem adaptada ao esquema ${tactics?.formation || '4-3-3'} (${fam}% de familiaridade). Bom momento para ajustar foco individual.`,
+    });
+  }
+
+  // Preparador Físico: atletas fatigados
+  const tired = squad.filter((p) => p.injuryDays <= 0 && p.condition < 78);
+  if (tired.length > 0) {
+    recs.push({
+      role: 'preparador_fisico',
+      authorName: memberName('preparador_fisico'),
+      department: 'Preparação Física',
+      priority: tired.length >= 3 ? 'alta' : 'media',
+      message: `${tired.length} atleta(s) com condição abaixo de 78% (${tired
+        .slice(0, 2)
+        .map((p) => `${p.name} ${p.condition}%`)
+        .join(', ')}). Considere rodízio ou treino de recuperação.`,
+    });
+  } else {
+    recs.push({
+      role: 'preparador_fisico',
+      authorName: memberName('preparador_fisico'),
+      department: 'Preparação Física',
+      priority: 'info',
+      message: 'Elenco fisicamente inteiro e pronto para suportar intensidade normal nos treinos.',
+    });
+  }
+
+  // Chefe do DM: lesões ativas e pendentes de regularização
+  const injured = squad.filter((p) => p.injuryDays > 0);
+  const pendingReg = squad.filter((p) => p.pendingRegistration);
+  if (injured.length > 0) {
+    recs.push({
+      role: 'chefe_dm',
+      authorName: memberName('chefe_dm'),
+      department: 'Depto. Médico',
+      priority: injured.length >= 3 ? 'alta' : 'media',
+      message: `${injured.length} atleta(s) no DM cumprindo alta automática (${injured
+        .slice(0, 2)
+        .map((p) => `${p.name}: ${p.injuryDays}d`)
+        .join(', ')}).`,
+    });
+  } else if (pendingReg.length > 0) {
+    recs.push({
+      role: 'chefe_dm',
+      authorName: memberName('chefe_dm'),
+      department: 'Registros / DM',
+      priority: 'media',
+      message: `${pendingReg.length} atleta(s) aguardam regularização no BID para liberação de jogo.`,
+    });
+  } else {
+    recs.push({
+      role: 'chefe_dm',
+      authorName: memberName('chefe_dm'),
+      department: 'Depto. Médico',
+      priority: 'info',
+      message: 'Departamento médico zerado. Nenhum atleta em tratamento no momento.',
+    });
+  }
+
+  // Treinador de Goleiros
+  const gks = squad.filter((p) => p.position === 'GOL').sort((a, b) => b.overall - a.overall);
+  recs.push({
+    role: 'treinador_goleiros',
+    authorName: memberName('treinador_goleiros'),
+    department: 'Goleiros',
+    priority: gks.length < 2 ? 'alta' : 'info',
+    message:
+      gks.length < 2
+        ? `Atenção: apenas ${gks.length} goleiro no elenco principal. Recomendamos buscar opção imediata.`
+        : `Meta protegida com ${gks.length} goleiros (titular: ${gks[0].name}, OVR ${gks[0].overall}).`,
+  });
+
+  // Chefe de Olheiros: posição com menor média ou menor profundidade
+  const sectors: { label: string; list: typeof squad }[] = [
+    { label: 'Defesa', list: squad.filter((p) => ['ZAG', 'LE', 'LD'].includes(p.position)) },
+    { label: 'Meio-campo', list: squad.filter((p) => ['VOL', 'MC', 'ME', 'MD', 'MEI'].includes(p.position)) },
+    { label: 'Ataque', list: squad.filter((p) => ['PE', 'PD', 'ATA'].includes(p.position)) },
+  ];
+  const weakest = sectors
+    .map((s) => ({
+      label: s.label,
+      avg: s.list.length ? Math.round(s.list.reduce((a, b) => a + b.overall, 0) / s.list.length) : 0,
+      count: s.list.length,
+    }))
+    .sort((a, b) => a.avg - b.avg)[0];
+  if (weakest) {
+    recs.push({
+      role: 'chefe_olheiros',
+      authorName: memberName('chefe_olheiros'),
+      department: 'Recrutamento',
+      priority: weakest.count < 4 ? 'alta' : 'media',
+      message: `Setor com menor média atual: ${weakest.label} (${weakest.count} atleta(s), média ${weakest.avg} OVR). Direcione observação para reforçar a área.`,
+    });
+  }
+
+  // Diretor da Base: maior promessa Sub-20
+  const youthList = Object.values(state.youthPlayers || {})
+    .filter((y) => y.clubId === club.id)
+    .sort((a, b) => b.potential - a.potential || b.overall - a.overall);
+  if (youthList.length > 0) {
+    const top = youthList[0];
+    recs.push({
+      role: 'diretor_base',
+      authorName: memberName('diretor_base'),
+      department: 'Categorias de Base',
+      priority: top.overall >= 65 ? 'media' : 'info',
+      message: `Destaque da base Sub-20: ${top.name} (${top.position}, ${top.age} anos, OVR ${top.overall} / POT ${top.potential}).`,
+    });
+  }
+
+  return recs;
+}
+
+export function renewStaffContract(
+  state: SaveState,
+  role: StaffRole
+): { ok: boolean; message: string } {
+  const club = state.clubs[state.manager.clubId];
+  const staff = ensureStaffState(state);
+  const member = staff.members[role];
+  if (!club || !member) return { ok: false, message: 'Profissional não encontrado.' };
+  const raise = Math.max(500, Math.round((member.salary * 0.12) / 250) * 250);
+  const signingBonus = Math.round(member.salary * 4);
+  if (club.balance < signingBonus) {
+    return { ok: false, message: 'Saldo em caixa insuficiente para o bônus de renovação.' };
+  }
+  club.balance -= signingBonus;
+  member.salary += raise;
+  member.contractUntil = Math.max(member.contractUntil, state.seasonYear) + 2;
+  return {
+    ok: true,
+    message: `Contrato de ${member.name} renovado até ${member.contractUntil}.`,
+  };
+}
+
+export function fireStaffMember(
+  state: SaveState,
+  role: StaffRole
+): { ok: boolean; message: string } {
+  const club = state.clubs[state.manager.clubId];
+  const staff = ensureStaffState(state);
+  const member = staff.members[role];
+  if (!club || !member) return { ok: false, message: 'Profissional não encontrado.' };
+  const severance = Math.round(member.salary * 8);
+  if (club.balance < severance) {
+    return { ok: false, message: 'Saldo insuficiente para arcar com a rescisão contratual.' };
+  }
+  club.balance -= severance;
+  const firedName = member.name;
+  // Promote interim internal staff member so the department remains functional
+  const interim = makeStaffMember(club, role, -2, `interim_${state.currentDate}`, false, state.seasonYear);
+  interim.name = `${interim.name} (Int.)`;
+  staff.members[role] = interim;
+  return {
+    ok: true,
+    message: `${firedName} desligado. ${interim.name} assumiu interinamente.`,
+  };
+}
+
+
